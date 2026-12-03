@@ -1,0 +1,7 @@
+<FilesMatch "^(config\.local\.php|config\.local\.example\.php)$">
+Require all denied
+</FilesMatch>
+Header set X-Robots-Tag "noindex, nofollow"
+<FilesMatch "\.(html|js|css|php)$">
+Header set Cache-Control "no-cache, must-revalidate"
+</FilesMatch>

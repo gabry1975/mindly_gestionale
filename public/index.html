@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Mindly Gestionale</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="loginForm" class="card">
+    <img src="assets/logo-mindly.png" alt="Mindly" class="login-logo">
+    <h1>Gestionale</h1>
+    <label>Utente</label><input name="user" autocomplete="username" required autofocus>
+    <label>Password</label><input name="password" type="password" autocomplete="current-password" required>
+    <div class="err" id="loginErr"></div>
+    <button class="btn primary" style="width:100%;margin-top:12px">Accedi</button>
+  </form>
+</div>
+<div id="app" hidden>
+  <nav class="nav">
+    <div class="brand"><img src="assets/logo-mindly.png" alt="Mindly"><span>Gestionale</span></div>
+    <a href="#/dashboard" data-nav="dashboard">Dashboard</a>
+    <a href="#/progetti" data-nav="progetti">Progetti</a>
+    <a href="#/attivita" data-nav="attivita">Attività</a>
+    <a href="#/ore" data-nav="ore">Ore</a>
+    <a href="#/clienti" data-nav="clienti">Clienti</a>
+    <a href="#/proforma" data-nav="proforma">Proforma</a>
+    <div class="spacer"></div>
+    <div class="who"><span id="whoName"></span> · <a href="#" data-act="logout">Esci</a></div>
+  </nav>
+  <main id="view"></main>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
