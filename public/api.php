@@ -20,19 +20,6 @@ $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
 if ($isPost && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'fetch') { out(['error' => 'richiesta non valida'], 400); }
 $in = $isPost ? (json_decode((string)file_get_contents('php://input'), true) ?: []) : [];
 
-// ---------- autenticazione ----------
-if ($action === 'login') {
-    $u = (string)($in['user'] ?? ''); $p = (string)($in['password'] ?? '');
-    if (($_SESSION['fails'] ?? 0) >= 5) { sleep(3); }
-    $hash = $cfg['users'][$u] ?? null;
-    if ($hash && password_verify($p, $hash)) { session_regenerate_id(true); $_SESSION['user'] = $u; $_SESSION['fails'] = 0; out(['user' => $u]); }
-    $_SESSION['fails'] = ($_SESSION['fails'] ?? 0) + 1; sleep(1);
-    out(['error' => 'Credenziali errate'], 401);
-}
-if ($action === 'logout') { session_destroy(); out(['ok' => true]); }
-if (empty($_SESSION['user'])) { out(['error' => 'non autenticato'], 401); }
-if ($action === 'me') { out(['user' => $_SESSION['user']]); }
-
 // ---------- schema ----------
 $T = [
     'clients'      => ['cols' => ['name', 'piva', 'cf', 'address', 'civ', 'cap', 'city', 'prov', 'country', 'sdi', 'pec', 'email', 'phone', 'notes'], 'req' => ['name'], 'num' => []],
@@ -68,6 +55,120 @@ foreach (['clients', 'projects', 'tasks', 'time_entries', 'costs', 'proformas'] 
     $pdo->exec("CREATE TABLE IF NOT EXISTS $t (" . implode(', ', $cols) . ')');
 }
 
+// ---------- utenti e permessi ----------
+// Ruoli: admin (tutto + gestione utenti), manager (tutto tranne utenti), collab (attività assegnate + proprie ore, niente dati economici).
+$ROLES = ['admin', 'manager', 'collab'];
+$pdo->exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'collab', password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT)");
+function addCol(PDO $pdo, string $t, string $c, string $ty): void { foreach ($pdo->query("PRAGMA table_info($t)") as $r) if ($r['name'] === $c) return; $pdo->exec("ALTER TABLE $t ADD COLUMN $c $ty"); }
+addCol($pdo, 'users', 'cost_rate', 'REAL');          // costo orario interno della persona (€/h)
+addCol($pdo, 'users', 'email', 'TEXT');
+addCol($pdo, 'users', 'must_change', 'INTEGER DEFAULT 0');   // 1 = deve scegliere una nuova password al prossimo accesso
+addCol($pdo, 'time_entries', 'cost_rate', 'REAL');   // tariffa applicata a quella registrazione (fotografata al momento dell'inserimento)
+function rateFor(PDO $pdo, ?string $name): ?float {
+    if ($name === null || trim($name) === '') return null;
+    $st = $pdo->prepare('SELECT cost_rate FROM users WHERE lower(name) = lower(?) AND cost_rate IS NOT NULL'); $st->execute([trim($name)]); $v = $st->fetchColumn();
+    return $v === false ? null : (float)$v;
+}
+if ((int)$pdo->query('SELECT count(*) FROM users')->fetchColumn() === 0) {   // primo avvio: porta gli utenti di config.local.php come admin
+    foreach (($cfg['users'] ?? []) as $u => $h) {
+        $pdo->prepare('INSERT INTO users (username,name,role,password_hash,active,created_at,updated_at) VALUES (?,?,?,?,1,?,?)')->execute([$u, ucfirst($u), 'admin', $h, date('c'), date('c')]);
+    }
+}
+function forbid(): void { out(['error' => 'Non hai i permessi per questa operazione'], 403); }
+function userRow(PDO $pdo, int $id): ?array { $st = $pdo->prepare('SELECT * FROM users WHERE id = ?'); $st->execute([$id]); return $st->fetch(PDO::FETCH_ASSOC) ?: null; }
+function publicUser(array $u): array { return ['id' => (int)$u['id'], 'username' => $u['username'], 'name' => $u['name'], 'role' => $u['role'], 'active' => (int)$u['active'], 'cost_rate' => $u['cost_rate'] === null ? null : (float)$u['cost_rate'], 'email' => $u['email'], 'must_change' => (int)($u['must_change'] ?? 0)]; }
+function me(array $u): array { return ['user' => $u['username'], 'name' => $u['name'], 'role' => $u['role'], 'must_change' => (int)($u['must_change'] ?? 0)]; }
+
+if ($action === 'login') {
+    $uName = trim((string)($in['user'] ?? '')); $p = (string)($in['password'] ?? '');
+    if (($_SESSION['fails'] ?? 0) >= 5) { sleep(3); }
+    $st = $pdo->prepare('SELECT * FROM users WHERE username = ? AND active = 1'); $st->execute([$uName]); $u = $st->fetch(PDO::FETCH_ASSOC);
+    if ($u && password_verify($p, $u['password_hash'])) { session_regenerate_id(true); $_SESSION['uid'] = (int)$u['id']; $_SESSION['fails'] = 0; out(me($u)); }
+    $_SESSION['fails'] = ($_SESSION['fails'] ?? 0) + 1; sleep(1);
+    out(['error' => 'Credenziali errate'], 401);
+}
+if ($action === 'logout') { session_destroy(); out(['ok' => true]); }
+$ME = !empty($_SESSION['uid']) ? userRow($pdo, (int)$_SESSION['uid']) : null;
+if (!$ME || !(int)$ME['active']) { out(['error' => 'non autenticato'], 401); }   // ruolo/stato riletti a ogni richiesta: le modifiche valgono subito
+$role = $ME['role']; $isAdmin = $role === 'admin'; $isCollab = $role === 'collab'; $myName = $ME['name'];
+// password temporanea: finché non viene cambiata si può solo cambiarla (o uscire)
+if ((int)($ME['must_change'] ?? 0) && !in_array($action, ['me', 'change_password'], true)) out(['error' => 'Devi prima scegliere una nuova password', 'must_change' => true], 403);
+if ($action === 'me') { out(me($ME)); }
+
+function sendMail(string $to, string $subject, string $body): bool {
+    global $cfg;
+    if (!empty($cfg['mail_dry_run'])) return true;   // solo per i test: non invia nulla
+    $from = $cfg['mail_from'] ?? 'info@mindly.it';
+    $headers = "From: Mindly Gestionale <$from>\r\nReply-To: $from\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n";
+    return @mail($to, '=?UTF-8?B?' . base64_encode($subject) . '?=', $body, $headers, '-f' . $from);
+}
+function tempPassword(): string { $a = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; $p = ''; for ($i = 0; $i < 12; $i++) $p .= $a[random_int(0, strlen($a) - 1)]; return $p; }
+
+function strongPw(string $p): void { if (mb_strlen($p) < 8) out(['error' => 'La password deve avere almeno 8 caratteri'], 400); }
+function adminsLeft(PDO $pdo, int $exceptId): int { $st = $pdo->prepare("SELECT count(*) FROM users WHERE role='admin' AND active=1 AND id <> ?"); $st->execute([$exceptId]); return (int)$st->fetchColumn(); }
+
+if ($action === 'change_password') {
+    if (!password_verify((string)($in['current'] ?? ''), $ME['password_hash'])) out(['error' => 'Password attuale errata'], 400);
+    strongPw((string)($in['new'] ?? ''));
+    if ((string)$in['new'] === (string)($in['current'] ?? '')) out(['error' => 'La nuova password deve essere diversa da quella attuale'], 400);
+    $pdo->prepare('UPDATE users SET password_hash=?, must_change=0, updated_at=? WHERE id=?')->execute([password_hash((string)$in['new'], PASSWORD_DEFAULT), date('c'), $ME['id']]);
+    out(['ok' => true]);
+}
+if (in_array($action, ['users', 'save_user', 'delete_user', 'send_credentials'], true)) {
+    if (!$isAdmin) forbid();
+    if ($action === 'users') out(array_map('publicUser', $pdo->query('SELECT * FROM users ORDER BY name COLLATE NOCASE')->fetchAll(PDO::FETCH_ASSOC)));
+    if ($action === 'save_user') {
+        $id = (int)($in['id'] ?? 0); $un = trim((string)($in['username'] ?? '')); $nm = trim((string)($in['name'] ?? ''));
+        $em = trim((string)($in['email'] ?? ''));
+        $cr = ($in['cost_rate'] ?? '') === '' ? null : (float)str_replace(',', '.', (string)$in['cost_rate']); $applyPast = !empty($in['apply_past']) && $in['apply_past'] !== '0';
+        $rl = (string)($in['role'] ?? 'collab'); $act = !empty($in['active']) && $in['active'] !== '0' ? 1 : 0; $pw = (string)($in['password'] ?? '');
+        if (!preg_match('/^[a-z0-9._-]{3,30}$/i', $un)) out(['error' => 'Nome utente: 3-30 caratteri (lettere, numeri, . _ -)'], 400);
+        if ($nm === '') out(['error' => 'Nome e cognome obbligatorio'], 400);
+        if (!in_array($rl, $ROLES, true)) out(['error' => 'Ruolo non valido'], 400);
+        if ($em !== '' && !filter_var($em, FILTER_VALIDATE_EMAIL)) out(['error' => 'Indirizzo email non valido'], 400);
+        if ($em === '') $em = null;
+        if ($cr !== null && ($cr < 0 || $cr > 10000)) out(['error' => 'Costo orario non valido'], 400);
+        if (!$id && $pw === '') out(['error' => 'Password obbligatoria per un nuovo utente'], 400);
+        if ($pw !== '') strongPw($pw);
+        if ($id) {
+            $cur = userRow($pdo, $id); if (!$cur) out(['error' => 'Utente non trovato'], 404);
+            if (($rl !== 'admin' || !$act) && $cur['role'] === 'admin' && (int)$cur['active'] && adminsLeft($pdo, $id) < 1) out(['error' => 'Deve restare almeno un amministratore attivo'], 400);
+            if ($id === (int)$ME['id'] && !$act) out(['error' => 'Non puoi disattivare te stesso'], 400);
+        }
+        try {
+            if ($id) {
+                $pdo->prepare('UPDATE users SET username=?, name=?, role=?, active=?, cost_rate=?, email=?, updated_at=? WHERE id=?')->execute([$un, $nm, $rl, $act, $cr, $em, date('c'), $id]);
+                if ($pw !== '') $pdo->prepare('UPDATE users SET password_hash=?, must_change=? WHERE id=?')->execute([password_hash($pw, PASSWORD_DEFAULT), $id === (int)$ME['id'] ? 0 : 1, $id]);   // password impostata dall'admin per un altro: va cambiata al primo accesso
+            } else {
+                $pdo->prepare('INSERT INTO users (username,name,role,password_hash,active,cost_rate,email,must_change,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,?,?)')->execute([$un, $nm, $rl, password_hash($pw, PASSWORD_DEFAULT), $act, $cr, $em, date('c'), date('c')]);
+                $id = (int)$pdo->lastInsertId();
+            }
+        } catch (PDOException $e) { if (strpos($e->getMessage(), 'UNIQUE') !== false) out(['error' => 'Nome utente già in uso'], 409); throw $e; }
+        // le ore già registrate senza tariffa prendono quella della persona; con "applica anche alle passate" vengono ricalcolate tutte
+        if ($cr !== null || $applyPast) $pdo->prepare('UPDATE time_entries SET cost_rate = ? WHERE lower(person) = lower(?)' . ($applyPast ? '' : ' AND cost_rate IS NULL'))->execute([$cr, $nm]);
+        out(publicUser(userRow($pdo, $id)));
+    }
+    if ($action === 'send_credentials') {
+        $id = (int)($in['id'] ?? 0); $u = userRow($pdo, $id); if (!$u) out(['error' => 'Utente non trovato'], 404);
+        if ($id === (int)$ME['id']) out(['error' => 'Per la tua password usa il link "Password" in alto'], 400);
+        if (!(int)$u['active']) out(['error' => 'L\'utente è disattivato'], 400);
+        if (!filter_var((string)$u['email'], FILTER_VALIDATE_EMAIL)) out(['error' => 'Questo utente non ha un indirizzo email valido: inseriscilo e salva'], 400);
+        $temp = tempPassword(); $url = $cfg['base_url'] ?? 'https://gestionale.mindly.it/';
+        $body = "Ciao {$u['name']},\n\nQuesti sono i tuoi dati di accesso al gestionale Mindly:\n\nIndirizzo: $url\nNome utente: {$u['username']}\nPassword temporanea: $temp\n\nAl primo accesso ti verrà chiesto di scegliere una nuova password personale.\nSe non ti aspettavi questa email, ignorala e avvisa Mindly.\n\nMindly Consulting";
+        if (!sendMail($u['email'], 'Dati di accesso al gestionale Mindly', $body)) out(['error' => 'Invio email non riuscito: la password non è stata modificata'], 502);
+        $pdo->prepare('UPDATE users SET password_hash=?, must_change=1, updated_at=? WHERE id=?')->execute([password_hash($temp, PASSWORD_DEFAULT), date('c'), $id]);
+        out(['ok' => true, 'sent_to' => $u['email']]);
+    }
+    if ($action === 'delete_user') {
+        $id = (int)($in['id'] ?? 0); $cur = userRow($pdo, $id); if (!$cur) out(['error' => 'Utente non trovato'], 404);
+        if ($id === (int)$ME['id']) out(['error' => 'Non puoi eliminare te stesso'], 400);
+        if ($cur['role'] === 'admin' && (int)$cur['active'] && adminsLeft($pdo, $id) < 1) out(['error' => 'Deve restare almeno un amministratore attivo'], 400);
+        $pdo->prepare('DELETE FROM users WHERE id=?')->execute([$id]); out(['ok' => true]);
+    }
+}
+
+
 function cleanRec(array $spec, array $rec): array {
     $o = [];
     foreach ($spec['cols'] as $c) {
@@ -99,11 +200,44 @@ switch ($action) {
     case 'all':
         $o = [];
         foreach (array_keys($T) as $t) $o[$t] = array_map(fn($r) => decodeRow($t, $r), $pdo->query("SELECT * FROM $t ORDER BY id")->fetchAll(PDO::FETCH_ASSOC));
+        if ($isCollab) {   // il collaboratore non riceve MAI dati economici (filtrati qui, non solo nascosti nell'interfaccia)
+            $o['clients'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], $o['clients']);
+            $o['projects'] = array_map(function ($pr) { foreach (['budget', 'hourly_rate', 'cost_rate'] as $k) unset($pr[$k]); return $pr; }, $o['projects']);
+            $o['time_entries'] = array_values(array_filter($o['time_entries'], fn($t) => $t['person'] === $myName));
+            $o['costs'] = []; $o['proformas'] = [];
+            $o['time_entries'] = array_map(function ($t) { unset($t['cost_rate']); return $t; }, $o['time_entries']);
+        } else {
+            $o['rates'] = [];
+            foreach ($pdo->query('SELECT name, cost_rate FROM users WHERE cost_rate IS NOT NULL') as $r) $o['rates'][mb_strtolower($r['name'])] = (float)$r['cost_rate'];
+        }
+        $o['people'] = array_column($pdo->query('SELECT name FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE')->fetchAll(PDO::FETCH_ASSOC), 'name');
+        $o['me'] = me($ME);
         out($o);
 
     case 'save': {
         $t = (string)($in['table'] ?? ''); if (!isset($T[$t])) out(['error' => 'tabella sconosciuta'], 400);
-        $rec = $in['record'] ?? []; $spec = $T[$t]; $d = cleanRec($spec, $rec); $id = (int)($rec['id'] ?? 0); $now = date('c');
+        $rec = $in['record'] ?? [];
+        if ($isCollab) {
+            $rid = (int)($rec['id'] ?? 0); $curR = $rid ? fetchRow($pdo, $t, $rid) : null;
+            if ($t === 'tasks') {            // solo cambio stato, e solo sulle proprie attività (o non assegnate)
+                if (!$curR) forbid();
+                if (trim((string)($curR['assignee'] ?? '')) !== '' && mb_strtolower(trim($curR['assignee'])) !== mb_strtolower($myName)) forbid();
+                $rec = ['id' => $rid, 'status' => $rec['status'] ?? ''];
+            } elseif ($t === 'time_entries') {  // solo le proprie ore
+                if ($rid && (!$curR || $curR['person'] !== $myName)) forbid();
+                $rec['person'] = $myName;
+            } else forbid();
+        }
+        $spec = $T[$t]; $d = cleanRec($spec, $rec);
+        if ($t === 'time_entries') {   // tariffa oraria della persona applicata in automatico
+            $idT = (int)($rec['id'] ?? 0);
+            $c1 = $idT ? fetchRow($pdo, $t, $idT) : null;
+            $personNow = array_key_exists('person', $d) ? $d['person'] : ($c1['person'] ?? null);
+            if (!$c1 || ($c1['person'] ?? null) !== $personNow || $c1['cost_rate'] === null) $d['cost_rate'] = rateFor($pdo, $personNow);
+        }
+        $ENUM = ['tasks' => ['status' => ['da_fare', 'in_corso', 'fatto'], 'priority' => ['bassa', 'media', 'alta']], 'projects' => ['status' => ['preventivo', 'in_corso', 'sospeso', 'completato', 'annullato']], 'proformas' => ['status' => ['emessa', 'pagata', 'fatturata']]];
+        foreach ($ENUM[$t] ?? [] as $k0 => $vals0) if (isset($d[$k0]) && !in_array($d[$k0], $vals0, true)) out(['error' => "Valore non valido: $k0"], 400);
+        if ($isCollab && $t === 'tasks' && empty($d['status'])) out(['error' => 'Stato non valido'], 400); $id = (int)($rec['id'] ?? 0); $now = date('c');
         if ($id) {
             $cur = fetchRow($pdo, $t, $id); if (!$cur) out(['error' => 'non trovato'], 404);
             $merged = array_merge($cur, $d);
@@ -120,13 +254,37 @@ switch ($action) {
             $pdo->prepare("INSERT INTO $t (" . implode(',', $k) . ') VALUES (:' . implode(',:', $k) . ')')->execute($d);
             $id = (int)$pdo->lastInsertId();
         }
-        out(fetchRow($pdo, $t, $id));
+        $outRow = fetchRow($pdo, $t, $id);
+        if ($isCollab && $t === 'time_entries') unset($outRow['cost_rate']);
+        out($outRow);
     }
 
     case 'delete': {
         $t = (string)($in['table'] ?? ''); if (!isset($T[$t])) out(['error' => 'tabella sconosciuta'], 400);
-        $pdo->prepare("DELETE FROM $t WHERE id = ?")->execute([(int)($in['id'] ?? 0)]);
+        $did = (int)($in['id'] ?? 0);
+        if ($isCollab) { $curD = $t === 'time_entries' ? fetchRow($pdo, $t, $did) : null; if (!$curD || $curD['person'] !== $myName) forbid(); }
+        $pdo->prepare("DELETE FROM $t WHERE id = ?")->execute([$did]);
         out(['ok' => true]);
+    }
+
+    case 'bulk_time': {   // ore su più giorni in un colpo solo (tutto o niente)
+        $pid = (int)($in['project_id'] ?? 0); $tid = ($in['task_id'] ?? '') === '' ? null : (int)$in['task_id']; $note = mb_substr(trim((string)($in['note'] ?? '')), 0, 500);
+        $person = $isCollab ? $myName : trim((string)($in['person'] ?? '')); $days = $in['days'] ?? [];
+        if (!$pid || !is_array($days) || !$days) out(['error' => 'Seleziona almeno un giorno'], 400);
+        if (count($days) > 400) out(['error' => 'Troppi giorni in un solo inserimento'], 400);
+        $now = date('c'); $made = []; $rate = rateFor($pdo, $person);
+        $pdo->beginTransaction();
+        try {
+            $ins = $pdo->prepare('INSERT INTO time_entries (project_id,task_id,date,person,hours,note,cost_rate,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)');
+            foreach ($days as $dd) {
+                $dt = (string)($dd['date'] ?? ''); $h = (float)str_replace(',', '.', (string)($dd['hours'] ?? 0));
+                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dt) || $h <= 0 || $h > 24) out(['error' => "Giorno o ore non validi ($dt)"], 400);
+                $ins->execute([$pid, $tid, $dt, $person ?: null, round($h, 2), $note ?: null, $rate, $now, $now]); $made[] = fetchRow($pdo, 'time_entries', (int)$pdo->lastInsertId());
+            }
+            $pdo->commit();
+        } catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $e; }
+        if ($isCollab) $made = array_map(function ($t) { unset($t['cost_rate']); return $t; }, $made);
+        out($made);
     }
 
     default: out(['error' => 'azione sconosciuta'], 400);

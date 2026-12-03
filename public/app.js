@@ -4,15 +4,16 @@ const S = window.SUPPLIER;
 const $ = id => document.getElementById(id);
 let DB = { clients: [], projects: [], tasks: [], time_entries: [], costs: [], proformas: [] };
 let USER = '';
+let ME = { role: 'admin', name: '' };
 let projTab = 'attivita';
 
 // ---------- utilità ----------
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return isNaN(n) ? 0 : n; };
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
-const eur = n => num(n).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
-const eur0 = n => num(n).toLocaleString('it-IT', { maximumFractionDigits: 0 }) + ' €';
-const hrs = n => r2(num(n)).toLocaleString('it-IT', { maximumFractionDigits: 2 }) + ' h';
+const eur = n => num(n).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }) + ' €';
+const eur0 = n => num(n).toLocaleString('it-IT', { maximumFractionDigits: 0, useGrouping: 'always' }) + ' €';
+const hrs = n => r2(num(n)).toLocaleString('it-IT', { maximumFractionDigits: 2, useGrouping: 'always' }) + ' h';
 const fdate = iso => iso ? iso.slice(0, 10).split('-').reverse().join('/') : '';
 const slug = s => String(s || '').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
 const pad = n => String(n).padStart(2, '0');
@@ -20,6 +21,10 @@ const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.get
 const today = () => iso(new Date());
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return iso(d); };
 const by = (t, id) => DB[t].find(r => r.id === Number(id));
+const econ = () => ME.role !== 'collab';          // chi può vedere i dati economici
+const isAdmin = () => ME.role === 'admin';
+const ROLES = { admin: 'Amministratore', manager: 'Responsabile', collab: 'Collaboratore' };
+const myTask = t => econ() || !String(t.assignee || '').trim() || String(t.assignee).trim().toLowerCase() === String(ME.name).toLowerCase();
 const cmpStr = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), 'it');
 const sum = (arr, f) => arr.reduce((a, x) => a + num(f(x)), 0);
 
@@ -33,7 +38,9 @@ const arrOpts = (arr, sel, blank) => (blank !== undefined ? `<option value="">${
 const clientOpts = sel => arrOpts([...DB.clients].sort((a, b) => cmpStr(a.name, b.name)).map(c => [c.id, c.name]), sel, '— nessuno —');
 const projectOpts = (sel, blank) => arrOpts([...DB.projects].sort((a, b) => cmpStr(a.name, b.name)).map(p => [p.id, projLabel(p)]), sel, blank);
 const projLabel = p => (p.code ? p.code + ' · ' : '') + p.name;
-const people = () => [...new Set([...DB.time_entries.map(t => t.person), ...DB.tasks.map(t => t.assignee), ...DB.projects.map(p => p.manager)].filter(Boolean))].sort(cmpStr);
+// suggerimenti nei moduli: solo le persone attive (utenti); per i filtri anche i nomi già presenti nei dati storici
+const people = () => [...(DB.people || [])].sort(cmpStr);
+const peopleAll = () => [...new Set([...(DB.people || []), ...DB.time_entries.map(t => t.person), ...DB.tasks.map(t => t.assignee)].filter(Boolean))].sort(cmpStr);
 
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, err ? 5000 : 2200); }
 
@@ -65,7 +72,7 @@ async function del(table, id) { await api('delete', { table, id }); await reload
 
 // ---------- modale form ----------
 // fields: {k, l, t: text|number|date|select|textarea, o: html options, full, req, step, list}
-function formModal(title, fields, vals, onSave, onDelete) {
+function formModal(title, fields, vals, onSave, onDelete, extra = [], locked = false) {
   const dlg = document.createElement('dialog');
   const input = f => {
     const v = vals[f.k] ?? '';
@@ -76,12 +83,13 @@ function formModal(title, fields, vals, onSave, onDelete) {
       (f.list ? `<datalist id="dl_${f.k}">${f.list().map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : '');
   };
   dlg.innerHTML = `<form method="dialog"><h2>${esc(title)}</h2><div class="fields">${fields.map(f => `<div class="${f.full ? 'full' : ''}"><label>${esc(f.l)}${f.req ? ' *' : ''}</label>${input(f)}</div>`).join('')}</div>
-    <div class="err"></div><div class="actions">${onDelete ? '<button type="button" class="btn danger" data-d>Elimina</button>' : ''}<span class="sp"></span><button type="button" class="btn light" data-c>Annulla</button><button class="btn primary">Salva</button></div></form>`;
+    <div class="err"></div><div class="actions">${onDelete ? '<button type="button" class="btn danger" data-d>Elimina</button>' : ''}${extra.map((x, i) => `<button type="button" class="btn" data-x="${i}">${esc(x.label)}</button>`).join('')}<span class="sp"></span>${locked ? '' : '<button type="button" class="btn light" data-c>Annulla</button>'}<button class="btn primary">${locked ? 'Conferma' : 'Salva'}</button></div></form>`;
   document.body.appendChild(dlg); dlg.showModal();
   const close = () => { dlg.close(); dlg.remove(); };
   const err = m => dlg.querySelector('.err').textContent = m;
-  dlg.querySelector('[data-c]').onclick = close;
-  dlg.addEventListener('cancel', () => setTimeout(close));
+  if (!locked) dlg.querySelector('[data-c]').onclick = close;
+  dlg.addEventListener('cancel', e => { if (locked) e.preventDefault(); else setTimeout(close); });
+  extra.forEach((x, i) => dlg.querySelector(`[data-x="${i}"]`).onclick = async () => { try { await x.fn(); } catch (e) { err(e.message); } });
   if (onDelete) dlg.querySelector('[data-d]').onclick = async () => { if (!confirm('Eliminare definitivamente?')) return; try { await onDelete(); close(); } catch (e) { err(e.message); } };
   dlg.querySelector('form').onsubmit = async e => {
     e.preventDefault();
@@ -97,21 +105,25 @@ function metrics(p) {
   const tasks = DB.tasks.filter(t => t.project_id === p.id), times = DB.time_entries.filter(t => t.project_id === p.id);
   const costs = DB.costs.filter(c => c.project_id === p.id), pfs = DB.proformas.filter(f => f.project_id === p.id);
   const hours = sum(times, t => t.hours), expenses = sum(costs, c => c.amount);
-  const workValue = hours * num(p.hourly_rate), internal = hours * num(p.cost_rate) + expenses;
-  const invoiced = sum(pfs, f => f.imponibile), collected = sum(pfs.filter(f => f.status !== 'emessa'), f => f.imponibile);
+  const hoursCost = sum(times, t => entryCost(t));
+  const workValue = hours * num(p.hourly_rate), internal = hoursCost + expenses;
+  const invoiced = sum(pfs, f => f.imponibile), collected = sum(pfs.filter(f => f.status === 'pagata'), f => f.imponibile);
   const done = tasks.filter(t => t.status === 'fatto').length;
   const consumed = num(p.budget) ? (workValue + expenses) / num(p.budget) : null;
-  return { tasks, hours, expenses, workValue, internal, invoiced, collected, done, total: tasks.length, consumed, margin: invoiced - internal, pfs };
+  return { tasks, hours, hoursCost, expenses, workValue, internal, invoiced, collected, done, total: tasks.length, consumed, margin: invoiced - internal, pfs };
 }
+// costo di una registrazione ore: tariffa della persona al momento dell'inserimento; se manca, costo orario predefinito del progetto
+const entryCost = t => num(t.hours) * (t.cost_rate != null ? num(t.cost_rate) : num(by('projects', t.project_id)?.cost_rate));
 const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
 const bar = (v, over) => `<div class="prog ${v > 100 ? 'over' : v > 85 ? 'warn' : ''}"><i style="width:${Math.min(100, v)}%"></i></div>`;
 const late = (d, st) => d && d < today() && st !== 'fatto' && st !== 'completato' && st !== 'annullato';
 
 // ---------- router ----------
-const routes = { dashboard: vDashboard, progetti: vProjects, attivita: vTasks, ore: vTime, clienti: vClients, proforma: vProformas };
+const routes = { dashboard: vDashboard, progetti: vProjects, attivita: vTasks, ore: vTime, clienti: vClients, proforma: vProformas, utenti: vUsers };
 function route() {
   const parts = location.hash.replace(/^#\//, '').split('?')[0].split('/');
-  const name = routes[parts[0]] ? parts[0] : 'dashboard';
+  let name = routes[parts[0]] ? parts[0] : 'dashboard';
+  if ((!econ() && ['clienti', 'proforma'].includes(name)) || (name === 'utenti' && !isAdmin())) name = 'dashboard';
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === name));
   $('view').innerHTML = '';
   routes[name](parts[1]);
@@ -126,7 +138,9 @@ function vDashboard() {
   const open = DB.tasks.filter(t => t.status !== 'fatto');
   const overdue = open.filter(t => late(t.due_date, t.status));
   const mHours = sum(DB.time_entries.filter(t => t.date.startsWith(month)), t => t.hours);
-  const toCollect = DB.proformas.filter(f => f.status === 'emessa');
+  const toCollect = DB.proformas.filter(f => f.status !== 'pagata');
+  const paid = DB.proformas.filter(f => f.status === 'pagata'), yr = t0.slice(0, 4);
+  const paidYear = paid.filter(f => (f.status_date || f.date || '').startsWith(yr));
   const soon = open.filter(t => t.due_date && t.due_date <= addDays(t0, 14)).sort((a, b) => cmpStr(a.due_date, b.due_date)).slice(0, 10);
   // ore ultime 8 settimane
   const mon = new Date(); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7)); const monS = iso(mon);
@@ -137,13 +151,15 @@ function vDashboard() {
     <div class="card kpi"><div class="l">Progetti in corso</div><div class="v">${active.length}</div><div class="s">${DB.projects.length} totali</div></div>
     <div class="card kpi"><div class="l">Attività aperte</div><div class="v">${open.length}</div><div class="s ${overdue.length ? 'bad' : ''}">${overdue.length} scadute</div></div>
     <div class="card kpi"><div class="l">Ore del mese</div><div class="v">${hrs(mHours)}</div></div>
-    <div class="card kpi"><div class="l">Proforma da incassare</div><div class="v">${eur0(sum(toCollect, f => f.totale))}</div><div class="s">${toCollect.length} documenti</div></div>
+    <div class="card kpi collab-only"><div class="l">Mie attività aperte</div><div class="v">${DB.tasks.filter(t => t.status !== 'fatto' && String(t.assignee || '').trim().toLowerCase() === String(ME.name).toLowerCase()).length}</div></div>
+    <div class="card kpi econ-only"><div class="l">Da incassare</div><div class="v">${eur0(sum(toCollect, f => f.totale))}</div><div class="s">${toCollect.length} proforma non pagate</div></div>
+    <div class="card kpi econ-only"><div class="l">Incassati ${yr}</div><div class="v">${eur0(sum(paidYear, f => f.totale))}</div><div class="s">${paidYear.length} pagate · totale storico ${eur0(sum(paid, f => f.totale))}</div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h2>Scadenze attività (prossimi 14 giorni e arretrati)</h2>${soon.length ? `<table class="list" style="box-shadow:none"><tbody>${soon.map(t => { const p = by('projects', t.project_id); return `<tr class="click" data-go="#/progetti/${t.project_id}"><td class="nowrap ${late(t.due_date, t.status) ? 'late' : ''}">${fdate(t.due_date)}</td><td>${esc(t.title)}<div class="mut">${esc(p ? projLabel(p) : '')}</div></td><td>${esc(t.assignee || '')}</td><td>${badge(PRIO, t.priority)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessuna scadenza in arrivo</div>'}</div>
     <div class="card"><h2>Ore ultime 8 settimane</h2><div class="weeks">${weeks.map(w => `<div><b>${w.h ? Math.round(w.h) : ''}</b><i style="height:${Math.round(w.h / maxW * 85)}%"></i>${fdate(w.s).slice(0, 5)}</div>`).join('')}</div></div>
-    <div class="card"><h2>Progetti in corso</h2>${active.length ? `<table class="list" style="box-shadow:none"><tbody>${active.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td>${esc(projLabel(p))}<div class="mut">${esc(by('clients', p.client_id)?.name || '')}</div></td><td style="width:120px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total} attività</div></td><td style="width:120px">${m.consumed === null ? '<span class="mut">no budget</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">budget ${Math.round(m.consumed * 100)}%</div>`}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto in corso</div>'}</div>
-    <div class="card"><h2>Proforma da incassare</h2>${toCollect.length ? `<table class="list" style="box-shadow:none"><tbody>${toCollect.sort((a, b) => cmpStr(a.due_date, b.due_date)).map(f => `<tr class="click" data-go="#/proforma/${f.id}"><td>${esc(f.number)}</td><td>${esc(by('clients', f.client_id)?.name || f.doc?.c_nome || '')}</td><td class="nowrap ${late(f.due_date, 'x') ? 'late' : ''}">${fdate(f.due_date)}</td><td class="r">${eur(f.totale)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nulla da incassare</div>'}</div>
+    <div class="card"><h2>Progetti in corso</h2>${active.length ? `<table class="list" style="box-shadow:none"><tbody>${active.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td>${esc(projLabel(p))}<div class="mut">${esc(by('clients', p.client_id)?.name || '')}</div></td><td style="width:120px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total} attività</div></td><td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">no budget</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">budget ${Math.round(m.consumed * 100)}%</div>`}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto in corso</div>'}</div>
+    <div class="card econ-only"><h2>Proforma da incassare (emesse e fatturate, non ancora pagate)</h2>${toCollect.length ? `<table class="list" style="box-shadow:none"><tbody>${toCollect.sort((a, b) => cmpStr(a.due_date, b.due_date)).map(f => `<tr class="click" data-go="#/proforma/${f.id}"><td>${esc(f.number)}</td><td>${esc(by('clients', f.client_id)?.name || f.doc?.c_nome || '')}</td><td class="nowrap ${late(f.due_date, 'x') ? 'late' : ''}">${fdate(f.due_date)}</td><td>${badge(FSTAT, f.status || 'emessa')}</td><td class="r">${eur(f.totale)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nulla da incassare</div>'}</div>
   </div>`;
 }
 
@@ -154,7 +170,7 @@ const projFields = () => [
   { k: 'status', l: 'Stato', t: 'select', o: v => opts(PSTAT, v || 'in_corso') }, { k: 'manager', l: 'Responsabile', list: people },
   { k: 'start_date', l: 'Inizio', t: 'date' }, { k: 'end_date', l: 'Fine prevista', t: 'date' },
   { k: 'budget', l: 'Budget (€)', t: 'number' }, { k: 'hourly_rate', l: 'Tariffa oraria vendita (€/h)', t: 'number' },
-  { k: 'cost_rate', l: 'Costo orario interno (€/h)', t: 'number' }, { k: 'notes', l: 'Note', t: 'textarea', full: true },
+  { k: 'cost_rate', l: 'Costo orario predefinito (€/h) – se la persona non ha tariffa', t: 'number' }, { k: 'notes', l: 'Note', t: 'textarea', full: true },
 ];
 const editProject = p => formModal(p ? 'Modifica progetto' : 'Nuovo progetto', projFields(), p || { status: 'in_corso' },
   async o => { const row = await save('projects', { ...o, id: p?.id }); if (!p) location.hash = '#/progetti/' + row.id; else rerender(); },
@@ -167,11 +183,11 @@ function vProjects(id) {
     (!f.q || (projLabel(p) + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
   $('view').innerHTML = `<div class="bar"><h1>Progetti</h1><input id="fq" placeholder="Cerca…" value="${esc(f.q)}">
     <select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
-    <button class="btn" data-act="exportProjects">Esporta CSV</button><button class="btn primary" data-act="newProject">+ Nuovo progetto</button></div>
-  ${rows.length ? `<table class="list"><thead><tr><th>Progetto</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th>Budget consumato</th><th class="r">Fatturato</th></tr></thead><tbody>
+    <button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
+  ${rows.length ? `<table class="list"><thead><tr><th>Progetto</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
   ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc(p.code || '')}</div></td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
   <td class="nowrap ${late(p.end_date, p.status) ? 'late' : ''}">${fdate(p.end_date)}</td><td style="width:110px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total}</div></td><td class="nowrap">${hrs(m.hours)}</td>
-  <td style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
+  <td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r econ-only">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
   $('fst').value = f.st;
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
   $('fst').onchange = e => { f.st = e.target.value; rerender(); };
@@ -182,31 +198,31 @@ function vProject(id) {
   if (!p) { $('view').innerHTML = '<div class="empty">Progetto non trovato</div>'; return; }
   const m = metrics(p), cl = by('clients', p.client_id);
   const tabs = { attivita: `Attività (${m.total})`, ore: `Ore (${DB.time_entries.filter(t => t.project_id === id).length})`, costi: `Costi (${DB.costs.filter(c => c.project_id === id).length})`, proforma: `Proforma (${m.pfs.length})`, info: 'Dettagli' };
-  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a><button class="btn" data-act="editProject" data-id="${id}">Modifica</button></div>
+  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a><button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
   <div class="mut" style="margin:-6px 0 12px">${esc(p.code || '')} ${cl ? '· ' + esc(cl.name) : ''} ${p.manager ? '· Resp. ' + esc(p.manager) : ''} ${p.start_date || p.end_date ? '· ' + fdate(p.start_date) + ' → ' + fdate(p.end_date) : ''}</div>
   <div class="grid g4">
     <div class="card kpi"><div class="l">Avanzamento</div><div class="v">${pct(m.done, m.total)}%</div><div class="s">${m.done}/${m.total} attività</div></div>
-    <div class="card kpi"><div class="l">Ore lavorate</div><div class="v">${hrs(m.hours)}</div><div class="s">valore ${eur0(m.workValue)}</div></div>
-    <div class="card kpi"><div class="l">Budget</div><div class="v">${p.budget ? eur0(p.budget) : '—'}</div><div class="s ${m.consumed > 1 ? 'bad' : ''}">${m.consumed === null ? '' : 'consumato ' + Math.round(m.consumed * 100) + '% (ore + spese)'}</div></div>
-    <div class="card kpi"><div class="l">Fatturato (proforma)</div><div class="v">${eur0(m.invoiced)}</div><div class="s">incassato ${eur0(m.collected)}</div></div>
-    <div class="card kpi"><div class="l">Margine</div><div class="v ${m.margin < 0 ? 'late' : ''}">${eur0(m.margin)}</div><div class="s">costi ${eur0(m.internal)} (ore interne + spese)</div></div>
+    <div class="card kpi"><div class="l">Ore lavorate<span class="collab-only"> (le mie)</span></div><div class="v">${hrs(m.hours)}</div><div class="s econ-only">valore ${eur0(m.workValue)} · costo ${eur0(m.hoursCost)}</div></div>
+    <div class="card kpi econ-only"><div class="l">Budget</div><div class="v">${p.budget ? eur0(p.budget) : '—'}</div><div class="s ${m.consumed > 1 ? 'bad' : ''}">${m.consumed === null ? '' : 'consumato ' + Math.round(m.consumed * 100) + '% (ore + spese)'}</div></div>
+    <div class="card kpi econ-only"><div class="l">Fatturato (proforma)</div><div class="v">${eur0(m.invoiced)}</div><div class="s">incassato ${eur0(m.collected)} · da incassare ${eur0(m.invoiced - m.collected)}</div></div>
+    <div class="card kpi econ-only"><div class="l">Margine</div><div class="v ${m.margin < 0 ? 'late' : ''}">${eur0(m.margin)}</div><div class="s">costi ${eur0(m.internal)} (ore interne + spese)</div></div>
   </div>
-  <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a class="${k === projTab ? 'on' : ''}" data-tab="${k}">${v}</a>`).join('')}</div><div id="tabBody"></div>`;
+  <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a class="${k === projTab ? 'on' : ''} ${['costi', 'proforma'].includes(k) ? 'econ-only' : ''}" data-tab="${k}">${v}</a>`).join('')}</div><div id="tabBody"></div>`;
   const body = $('tabBody');
   if (projTab === 'attivita') body.innerHTML = kanban(id);
   else if (projTab === 'ore') body.innerHTML = timeTable(DB.time_entries.filter(t => t.project_id === id), id);
   else if (projTab === 'costi') body.innerHTML = costTable(id);
   else if (projTab === 'proforma') body.innerHTML = pfTable(m.pfs, id);
   else body.innerHTML = `<div class="card"><pre style="white-space:pre-wrap;font:inherit;margin:0">${esc(p.notes || 'Nessuna nota')}</pre>
-    <p class="mut">Tariffa vendita: ${p.hourly_rate ? eur(p.hourly_rate) + '/h' : '—'} · Costo interno: ${p.cost_rate ? eur(p.cost_rate) + '/h' : '—'}</p></div>`;
+    <p class="mut econ-only">Tariffa vendita: ${p.hourly_rate ? eur(p.hourly_rate) + '/h' : '—'} · Costo interno: ${p.cost_rate ? eur(p.cost_rate) + '/h' : '—'}</p></div>`;
 }
 
 function kanban(pid) {
   const tasks = DB.tasks.filter(t => t.project_id === pid).sort((a, b) => (a.due_date || '9').localeCompare(b.due_date || '9'));
-  return `<div class="bar"><button class="btn primary" data-act="newTask" data-pid="${pid}">+ Nuova attività</button><span class="mut">Trascina le schede tra le colonne per cambiare stato.</span></div>
+  return `<div class="bar"><button class="btn primary econ-only" data-act="newTask" data-pid="${pid}">+ Nuova attività</button><span class="mut">Trascina le schede tra le colonne per cambiare stato.</span></div>
   <div class="kanban">${Object.entries(TSTAT).map(([st, lbl]) => { const ts = tasks.filter(t => t.status === st); return `<div class="col" data-col="${st}"><h3>${lbl}<span class="mut">${ts.length}</span></h3>${ts.map(taskCard).join('')}</div>`; }).join('')}</div>`;
 }
-const taskCard = t => `<div class="tcard p-${t.priority}" draggable="true" data-task="${t.id}" data-act="editTask" data-id="${t.id}"><b>${esc(t.title)}</b><div class="m">
+const taskCard = t => `<div class="tcard p-${t.priority}" draggable="${myTask(t)}" data-task="${t.id}" data-act="editTask" data-id="${t.id}"><b>${esc(t.title)}</b><div class="m">
   ${t.assignee ? `<span>👤 ${esc(t.assignee)}</span>` : ''}${t.due_date ? `<span class="${late(t.due_date, t.status) ? 'late' : ''}">📅 ${fdate(t.due_date)}</span>` : ''}${t.est_hours ? `<span>⏱ ${hrs(sum(DB.time_entries.filter(x => x.task_id === t.id), x => x.hours))} / ${hrs(t.est_hours)}</span>` : ''}</div></div>`;
 
 const taskFields = pid => [
@@ -216,7 +232,13 @@ const taskFields = pid => [
   { k: 'assignee', l: 'Assegnata a', list: people }, { k: 'due_date', l: 'Scadenza', t: 'date' },
   { k: 'est_hours', l: 'Ore stimate', t: 'number' }, { k: 'notes', l: 'Note', t: 'textarea', full: true },
 ];
-const editTask = (t, pid) => formModal(t ? 'Modifica attività' : 'Nuova attività', taskFields(pid), t || { status: 'da_fare', priority: 'media', project_id: pid },
+function editTaskStatus(t) {   // il collaboratore può solo cambiare lo stato delle proprie attività
+  if (!t) return;
+  if (!myTask(t)) return toast('Questa attività è assegnata a ' + t.assignee, true);
+  formModal('Attività: ' + t.title, [{ k: 'status', l: 'Stato', t: 'select', o: v => opts(TSTAT, v || 'da_fare'), full: true }], { status: t.status },
+    async o => { await save('tasks', { id: t.id, status: o.status }); rerender(); });
+}
+const editTask = (t, pid) => !econ() ? editTaskStatus(t) : formModal(t ? 'Modifica attività' : 'Nuova attività', taskFields(pid), t || { status: 'da_fare', priority: 'media', project_id: pid },
   async o => { await save('tasks', { ...o, id: t?.id }); rerender(); }, t && (async () => { await del('tasks', t.id); rerender(); }));
 
 // ---------- Attività (tutte) ----------
@@ -226,9 +248,9 @@ function vTasks() {
     .sort((a, b) => (a.due_date || '9').localeCompare(b.due_date || '9'));
   $('view').innerHTML = `<div class="bar"><h1>Attività</h1>
     <select id="fst"><option value="aperte">Aperte</option><option value="tutte">Tutte</option>${opts(TSTAT)}</select>
-    <select id="fwho"><option value="">Tutti gli assegnatari</option>${people().map(x => `<option ${x === f.who ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <select id="fwho"><option value="">Tutti gli assegnatari</option>${peopleAll().map(x => `<option ${x === f.who ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
     <select id="fpid">${projectOpts(f.pid, 'Tutti i progetti')}</select>
-    <button class="btn primary" data-act="newTask">+ Nuova attività</button></div>
+    <button class="btn primary econ-only" data-act="newTask">+ Nuova attività</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Scadenza</th><th>Attività</th><th>Progetto</th><th>Assegnata a</th><th>Priorità</th><th>Stato</th><th>Ore (reali/stim.)</th></tr></thead><tbody>
   ${rows.map(t => { const p = by('projects', t.project_id); return `<tr class="click" data-act="editTask" data-id="${t.id}"><td class="nowrap ${late(t.due_date, t.status) ? 'late' : ''}">${fdate(t.due_date)}</td><td><b>${esc(t.title)}</b></td><td>${esc(p ? projLabel(p) : '')}</td><td>${esc(t.assignee || '')}</td><td>${badge(PRIO, t.priority)}</td><td>${badge(TSTAT, t.status)}</td><td class="nowrap">${hrs(sum(DB.time_entries.filter(x => x.task_id === t.id), x => x.hours))}${t.est_hours ? ' / ' + hrs(t.est_hours) : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessuna attività</div>'}`;
   $('fst').value = f.st;
@@ -240,7 +262,7 @@ const timeFields = pid => [
   { k: 'date', l: 'Data', t: 'date', req: true }, { k: 'hours', l: 'Ore', t: 'number', req: true },
   { k: 'project_id', l: 'Progetto', t: 'select', o: v => projectOpts(v || pid), req: true, full: true },
   { k: 'task_id', l: 'Attività (facoltativa)', t: 'select', full: true, o: v => arrOpts(DB.tasks.map(t => [t.id, (by('projects', t.project_id)?.name || '') + ' › ' + t.title]), v, '— nessuna —') },
-  { k: 'person', l: 'Persona', list: people, full: true }, { k: 'note', l: 'Note', t: 'textarea', full: true },
+  ...(econ() ? [{ k: 'person', l: 'Persona', list: people, full: true }] : []), { k: 'note', l: 'Note', t: 'textarea', full: true },
 ];
 const editTime = (t, pid) => formModal(t ? 'Modifica ore' : 'Registra ore', timeFields(pid), t || { date: today(), project_id: pid, person: localStorage.getItem('lastPerson') || USER },
   async o => { if (o.person) localStorage.setItem('lastPerson', o.person); await save('time_entries', { ...o, id: t?.id }); rerender(); },
@@ -248,15 +270,17 @@ const editTime = (t, pid) => formModal(t ? 'Modifica ore' : 'Registra ore', time
 
 function timeTable(rows, pid) {
   rows = [...rows].sort((a, b) => cmpStr(b.date, a.date));
-  return `<div class="bar">${pid ? `<button class="btn primary" data-act="newTime" data-pid="${pid}">+ Registra ore</button>` : ''}</div>` + (rows.length ? `<table class="list"><thead><tr><th>Data</th>${pid ? '' : '<th>Progetto</th>'}<th>Persona</th><th>Attività</th><th>Note</th><th class="r">Ore</th></tr></thead><tbody>
-  ${rows.map(t => { const p = by('projects', t.project_id); return `<tr class="click" data-act="editTime" data-id="${t.id}"><td class="nowrap">${fdate(t.date)}</td>${pid ? '' : `<td>${esc(p ? projLabel(p) : '')}</td>`}<td>${esc(t.person || '')}</td><td>${esc(by('tasks', t.task_id)?.title || '')}</td><td>${esc(t.note || '')}</td><td class="r">${hrs(t.hours)}</td></tr>`; }).join('')}</tbody>
-  <tfoot><tr><td colspan="${pid ? 4 : 5}">Totale</td><td class="r">${hrs(sum(rows, t => t.hours))}</td></tr></tfoot></table>` : '<div class="empty">Nessuna ora registrata</div>');
+  const per = {}; rows.forEach(t => { const k = t.person || '—'; const o = per[k] ||= { h: 0, c: 0 }; o.h += num(t.hours); o.c += entryCost(t); });
+  const summary = rows.length ? `<div class="econ-only mut" style="margin:0 0 10px">${Object.entries(per).map(([k, v]) => `<b>${esc(k)}</b>: ${hrs(v.h)} · ${eur(v.c)}`).join(' &nbsp;|&nbsp; ')}</div>` : '';
+  return `<div class="bar">${pid ? `<button class="btn primary" data-act="newTime" data-pid="${pid}">+ Registra ore</button>` : ''}<button class="btn" data-act="bulkTime" data-pid="${pid || ''}">Ore su più giorni (calendario)</button></div>` + summary + (rows.length ? `<table class="list"><thead><tr><th>Data</th>${pid ? '' : '<th>Progetto</th>'}<th>Persona</th><th>Attività</th><th>Note</th><th class="r">Ore</th><th class="r econ-only">Costo</th></tr></thead><tbody>
+  ${rows.map(t => { const p = by('projects', t.project_id); return `<tr class="click" data-act="editTime" data-id="${t.id}"><td class="nowrap">${fdate(t.date)}</td>${pid ? '' : `<td>${esc(p ? projLabel(p) : '')}</td>`}<td>${esc(t.person || '')}</td><td>${esc(by('tasks', t.task_id)?.title || '')}</td><td>${esc(t.note || '')}</td><td class="r">${hrs(t.hours)}</td><td class="r econ-only nowrap">${t.cost_rate == null && !num(by('projects', t.project_id)?.cost_rate) ? '<span class="mut" title="Nessuna tariffa per questa persona">—</span>' : eur(entryCost(t))}</td></tr>`; }).join('')}</tbody>
+  <tfoot><tr><td colspan="${pid ? 4 : 5}">Totale</td><td class="r">${hrs(sum(rows, t => t.hours))}</td><td class="r econ-only">${eur(sum(rows, entryCost))}</td></tr></tfoot></table>` : '<div class="empty">Nessuna ora registrata</div>');
 }
 function vTime() {
   const f = vTime.f || (vTime.f = { m: today().slice(0, 7), who: '', pid: '' });
   const rows = DB.time_entries.filter(t => (!f.m || t.date.startsWith(f.m)) && (!f.who || t.person === f.who) && (!f.pid || t.project_id === Number(f.pid)));
   $('view').innerHTML = `<div class="bar"><h1>Ore</h1><input type="month" id="fm" value="${f.m}">
-    <select id="fwho"><option value="">Tutte le persone</option>${people().map(x => `<option ${x === f.who ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <select id="fwho" class="econ-only"><option value="">Tutte le persone</option>${peopleAll().map(x => `<option ${x === f.who ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
     <select id="fpid">${projectOpts(f.pid, 'Tutti i progetti')}</select>
     <button class="btn" data-act="exportTime">Esporta CSV</button><button class="btn primary" data-act="newTime">+ Registra ore</button></div>${timeTable(rows)}`;
   $('fm').onchange = e => { f.m = e.target.value; rerender(); }; $('fwho').onchange = e => { f.who = e.target.value; rerender(); }; $('fpid').onchange = e => { f.pid = e.target.value; rerender(); };
@@ -309,7 +333,7 @@ function vProformas(id) {
     <button class="btn" data-act="exportPf">Esporta CSV</button><a class="btn primary" style="text-decoration:none" href="#/proforma/new">+ Nuova proforma</a></div>
     <div class="grid g4" style="margin-bottom:12px"><div class="card kpi"><div class="l">Proforma</div><div class="v">${rows.length}</div></div>
     <div class="card kpi"><div class="l">Totale</div><div class="v">${eur0(tot(() => true))}</div></div>
-    <div class="card kpi"><div class="l">Pagate</div><div class="v">${eur0(tot(x => x.status === 'pagata'))}</div></div>
+    <div class="card kpi"><div class="l">Incassati (pagate)</div><div class="v">${eur0(tot(x => x.status === 'pagata'))}</div></div>
     <div class="card kpi"><div class="l">Da incassare</div><div class="v">${eur0(tot(x => x.status !== 'pagata'))}</div></div></div>` + pfTable(rows);
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
   $('fy').onchange = e => { f.y = e.target.value; rerender(); }; $('fs').onchange = e => { f.st = e.target.value; rerender(); };
@@ -423,26 +447,158 @@ ${c.riep.map(g => `<DatiRiepilogo><AliquotaIVA>${f(g.iva)}</AliquotaIVA>${g.iva 
 `;
 }
 
+// ---------- Ore su più giorni (calendario) ----------
+const WD = ['Dom', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab'];
+const isoParts = d => d.split('-').map(Number);
+const wdOf = d => new Date(d + 'T00:00:00').getDay();
+function bulkHoursModal(pid) {
+  const dlg = document.createElement('dialog'); dlg.style.width = 'min(660px,96vw)';
+  const st = { month: today().slice(0, 7), days: new Set(), hrs: {}, total: '' };
+  const sorted = () => [...st.days].sort();
+  const redistribute = () => {
+    const ds = sorted(), tot = num(st.total); st.hrs = {};
+    if (!ds.length || !tot) return;
+    const each = Math.floor(tot / ds.length * 100) / 100;
+    ds.forEach((d, i) => st.hrs[d] = i === ds.length - 1 ? r2(tot - each * (ds.length - 1)) : each);
+  };
+  const html = () => `<form method="dialog"><h2>Inserisci ore su più giorni</h2>
+    <div class="row"><div><label>Progetto *</label><select id="bkPid" required>${projectOpts(pid, '— scegli —')}</select></div>
+      <div><label>Attività (facoltativa)</label><select id="bkTask"></select></div></div>
+    ${econ() ? `<label>Persona</label><input id="bkPerson" list="dl_bk" value="${esc(localStorage.getItem('lastPerson') || ME.name)}"><datalist id="dl_bk">${people().map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}
+    <h3 style="margin-top:14px">1 · Scegli i giorni lavorati</h3>
+    <div class="cal-head"><button type="button" class="btn light sm" data-m="-1">◀</button><b id="calTitle"></b><button type="button" class="btn light sm" data-m="1">▶</button></div>
+    <div class="cal" id="cal"></div>
+    <div class="row" style="align-items:end;margin-top:8px"><div><label>Dal</label><input type="date" id="bkFrom"></div><div><label>Al</label><input type="date" id="bkTo"></div>
+      <button type="button" class="btn sm" data-act2="range" style="flex:0 0 auto;margin-bottom:2px">Aggiungi giorni lavorativi (lun–ven)</button><button type="button" class="btn light sm" data-act2="clear" style="flex:0 0 auto;margin-bottom:2px">Svuota</button></div>
+    <h3 style="margin-top:14px">2 · Ore totali di lavorazione</h3>
+    <div class="row" style="align-items:end"><div><label>Ore totali</label><input id="bkTotal" type="number" step="any" min="0" placeholder="es. 120"></div>
+      <button type="button" class="btn light sm" data-act2="split" style="flex:0 0 auto;margin-bottom:2px">Dividi equamente tra i giorni</button></div>
+    <div id="bkPrev"></div><label>Note (per tutte le registrazioni)</label><input id="bkNote">
+    <div class="err" id="bkErr"></div><div class="actions"><span class="sp"></span><button type="button" class="btn light" data-act2="cancel">Annulla</button><button type="button" class="btn primary" data-act2="save">Salva ore</button></div></form>`;
+  dlg.innerHTML = html(); document.body.appendChild(dlg); dlg.showModal();
+  const q = id => dlg.querySelector('#' + id);
+  const close = () => { dlg.close(); dlg.remove(); };
+  const taskOpts = () => { const p = Number(q('bkPid').value); q('bkTask').innerHTML = arrOpts(DB.tasks.filter(t => t.project_id === p).map(t => [t.id, t.title]), '', '— nessuna —'); };
+  const drawCal = () => {
+    const [y, m] = isoParts(st.month + '-01'), first = new Date(y, m - 1, 1), off = (first.getDay() + 6) % 7, n = new Date(y, m, 0).getDate();
+    q('calTitle').textContent = first.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+    q('cal').innerHTML = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'].map(x => `<i>${x}</i>`).join('') + '<span></span>'.repeat(off) +
+      Array.from({ length: n }, (_, i) => { const d = `${st.month}-${pad(i + 1)}`, wd = wdOf(d); return `<button type="button" data-d="${d}" class="${st.days.has(d) ? 'sel' : ''} ${wd === 0 || wd === 6 ? 'we' : ''} ${d === today() ? 'tod' : ''}">${i + 1}</button>`; }).join('');
+  };
+  const costNote = h => {
+    if (!econ()) return '';
+    const pr = DB.projects.find(x => x.id === Number(q('bkPid').value)), who = String(q('bkPerson')?.value || '').trim().toLowerCase();
+    const rate = (DB.rates || {})[who] ?? num(pr?.cost_rate);
+    return rate ? ` · costo stimato <b>${eur(h * rate)}</b> (${eur(rate)}/h)` : ' · <span class="mut">nessuna tariffa per questa persona</span>';
+  };
+  const drawPrev = () => {
+    const ds = sorted(), tot = num(q('bkTotal').value), sumH = r2(sum(ds, d => st.hrs[d]));
+    q('bkPrev').innerHTML = ds.length ? `<div class="bk-prev">${ds.map(d => `<div><span>${WD[wdOf(d)]} ${fdate(d)}</span><input type="number" step="any" min="0" data-h="${d}" value="${st.hrs[d] ?? ''}"> h<button type="button" class="del" data-rm="${d}" title="Togli giorno">×</button></div>`).join('')}</div>
+      <div class="${tot && Math.abs(sumH - tot) > 0.005 ? 'late' : 'mut'}" style="margin-top:6px"><b>${ds.length}</b> giorni · totale registrato <b>${hrs(sumH)}</b>${tot ? ` su ${hrs(tot)}` : ''}${costNote(sumH)}</div>` : '<div class="mut" style="margin-top:8px">Nessun giorno selezionato</div>';
+  };
+  const refresh = () => { drawCal(); drawPrev(); };
+  taskOpts(); refresh();
+  dlg.addEventListener('cancel', () => setTimeout(close));
+  dlg.addEventListener('change', e => { if (e.target.id === 'bkPid') { taskOpts(); drawPrev(); } });
+  dlg.addEventListener('input', e => {
+    if (e.target.id === 'bkTotal') { st.total = e.target.value; redistribute(); drawPrev(); }
+    if (e.target.dataset.h) { st.hrs[e.target.dataset.h] = num(e.target.value); const s2 = r2(sum(sorted(), d => st.hrs[d])); q('bkTotal').value = s2 || ''; st.total = s2 ? String(s2) : ''; const pv = q('bkPrev').querySelector('.mut,.late'); if (pv) pv.innerHTML = `<b>${st.days.size}</b> giorni · totale registrato <b>${hrs(s2)}</b>${costNote(s2)}`; }
+    if (e.target.id === 'bkPerson') drawPrev();
+  });
+  dlg.addEventListener('click', async e => {
+    const t = e.target;
+    if (t.dataset.m) { const [y, m] = isoParts(st.month + '-01'); const d = new Date(y, m - 1 + Number(t.dataset.m), 1); st.month = d.getFullYear() + '-' + pad(d.getMonth() + 1); return drawCal(); }
+    if (t.dataset.d) { st.days.has(t.dataset.d) ? st.days.delete(t.dataset.d) : st.days.add(t.dataset.d); redistribute(); return refresh(); }
+    if (t.dataset.rm) { st.days.delete(t.dataset.rm); delete st.hrs[t.dataset.rm]; redistribute(); return refresh(); }
+    const a = t.dataset.act2; if (!a) return;
+    if (a === 'cancel') return close();
+    if (a === 'clear') { st.days.clear(); st.hrs = {}; return refresh(); }
+    if (a === 'split') { redistribute(); return drawPrev(); }
+    if (a === 'range') {
+      const f = q('bkFrom').value, to = q('bkTo').value; if (!f || !to || f > to) { q('bkErr').textContent = 'Indica un intervallo valido (Dal ≤ Al)'; return; }
+      q('bkErr').textContent = ''; let n = 0;
+      for (let d = f; d <= to && n < 400; d = addDays(d, 1), n++) { const wd = wdOf(d); if (wd !== 0 && wd !== 6) st.days.add(d); }
+      st.month = f.slice(0, 7); redistribute(); return refresh();
+    }
+    if (a === 'save') {
+      const err = m => q('bkErr').textContent = m, project = Number(q('bkPid').value), rows = sorted().map(d => ({ date: d, hours: num(st.hrs[d]) })).filter(r => r.hours > 0);
+      if (!project) return err('Scegli il progetto'); if (!st.days.size) return err('Seleziona almeno un giorno'); if (!rows.length) return err('Inserisci le ore totali (o le ore di ogni giorno)');
+      if (rows.some(r => r.hours > 24)) return err('Un giorno non può superare 24 ore');
+      const person = econ() ? q('bkPerson').value.trim() : ME.name; if (econ() && person) localStorage.setItem('lastPerson', person);
+      t.disabled = true;
+      try {
+        await api('bulk_time', { project_id: project, task_id: q('bkTask').value, person, note: q('bkNote').value, days: rows });
+        await reload(); close(); rerender(); toast(`Inserite ${rows.length} registrazioni · ${hrs(sum(rows, r => r.hours))}`);
+      } catch (er) { err(er.message); t.disabled = false; }
+    }
+  });
+}
+
+// ---------- Utenti (solo amministratore) ----------
+let USERS = [];
+async function vUsers() {
+  $('view').innerHTML = '<div class="empty">Caricamento…</div>';
+  try { USERS = await api('users'); } catch (e) { $('view').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  $('view').innerHTML = `<div class="bar"><h1>Utenti</h1><button class="btn primary" data-act="newUser">+ Nuovo utente</button></div>
+  <div class="card" style="margin-bottom:12px;font-size:13px;line-height:1.6"><b>Amministratore</b>: tutto, compresa la gestione utenti. · <b>Responsabile</b>: tutto tranne gli utenti (dati economici, clienti, proforma). ·
+    <b>Collaboratore</b>: vede progetti e attività ma <u>nessun dato economico</u> (budget, tariffe, costi, clienti, proforma); può completare le attività assegnate a lui e inserire/modificare solo le proprie ore.<br><b>Accesso</b>: quando imposti o invii una password a un utente, al primo accesso gli viene chiesto di sceglierne una personale. Con "Invia dati di accesso" riceve per email il nome utente e una password temporanea.<br><b>Costo orario</b>: ogni volta che si registrano ore a una persona, il costo si calcola da solo con la sua tariffa (fissata al momento dell'inserimento, quindi un cambio di tariffa non altera lo storico, salvo ricalcolo esplicito).</div>
+  <table class="list"><thead><tr><th>Nome</th><th>Utente</th><th>Email</th><th>Ruolo</th><th>Costo orario</th><th>Stato</th></tr></thead><tbody>
+  ${USERS.map(u => `<tr class="click" data-act="editUser" data-id="${u.id}"><td><b>${esc(u.name)}</b></td><td>${esc(u.username)}</td><td>${esc(u.email || '')}</td><td><span class="badge">${esc(ROLES[u.role])}</span></td><td>${u.cost_rate != null ? eur(u.cost_rate) + '/h' : '<span class="mut">—</span>'}</td><td>${u.active ? badge({ ok: 'Attivo' }, 'ok').replace('b-ok', 'b-completato') : '<span class="badge b-annullato">Disattivato</span>'}</td></tr>`).join('')}</tbody></table>`;
+}
+const editUser = u => formModal(u ? 'Modifica utente' : 'Nuovo utente', [
+  { k: 'name', l: 'Nome e cognome', req: true, full: true }, { k: 'username', l: 'Nome utente (per il login)', req: true }, { k: 'email', l: 'Email (per le comunicazioni)', t: 'email' },
+  { k: 'role', l: 'Ruolo', t: 'select', o: v => opts(ROLES, v || 'collab') },
+  { k: 'active', l: 'Stato', t: 'select', o: v => arrOpts([['1', 'Attivo'], ['0', 'Disattivato (non può entrare)']], v === 0 || v === '0' ? '0' : '1') },
+  { k: 'cost_rate', l: 'Costo orario interno (€/h)', t: 'number', full: !u },
+  ...(u ? [{ k: 'apply_past', l: 'Se cambi la tariffa', t: 'select', o: v => arrOpts([['0', 'Solo ore nuove (e ore senza tariffa)'], ['1', 'Ricalcola anche le ore già registrate']], '0') }] : []),
+  { k: 'password', l: u ? 'Nuova password (vuoto = invariata)' : 'Password (min. 8 caratteri)', t: 'password', req: !u }],
+  u || { role: 'collab', active: 1 },
+  async o => { await api('save_user', { ...o, id: u?.id }); await reload(); route(); toast('Utente salvato'); },
+  u && (async () => { await api('delete_user', { id: u.id }); await reload(); route(); }),
+  u ? [{ label: 'Invia dati di accesso via email', fn: async () => {
+    if (!u.email) throw new Error("Inserisci l'email e salva, poi riprova");
+    if (!confirm(`Inviare a ${u.email} nome utente e una NUOVA password temporanea?
+La password attuale di ${u.name} non varrà più.`)) return;
+    const r = await api('send_credentials', { id: u.id }); toast('Email inviata a ' + r.sent_to);
+  } }] : []);
+const changePw = () => formModal('Cambia la mia password', [
+  { k: 'current', l: 'Password attuale', t: 'password', req: true, full: true }, { k: 'new', l: 'Nuova password (min. 8 caratteri)', t: 'password', req: true, full: true }], {},
+  async o => { await api('change_password', o); toast('Password aggiornata'); });
+
 // ---------- login ----------
 function showLogin() { $('app').hidden = true; $('login').hidden = false; }
-async function start() {
-  await reload(); $('login').hidden = true; $('app').hidden = false; $('whoName').textContent = USER;
+function forcePw() {
+  $('login').hidden = true; $('app').hidden = true;
+  formModal('Scegli la tua nuova password', [
+    { k: 'current', l: 'Password attuale (quella temporanea ricevuta)', t: 'password', req: true, full: true },
+    { k: 'new', l: 'Nuova password (min. 8 caratteri)', t: 'password', req: true, full: true }], {},
+    async o => { await api('change_password', o); toast('Password aggiornata'); await start(await api('me')); }, null, [], true);
+}
+async function start(info) {
+  if (info?.must_change) return forcePw();
+  await reload(); ME = DB.me || ME; USER = ME.user || USER;
+  document.body.classList.toggle('collab', !econ());
+  document.querySelectorAll('[data-admin]').forEach(a => a.hidden = !isAdmin());
+  if (!econ() && ['costi', 'proforma'].includes(projTab)) projTab = 'attivita';
+  $('login').hidden = true; $('app').hidden = false; $('whoName').textContent = `${ME.name} (${ROLES[ME.role]})`;
   if (!location.hash) location.hash = '#/dashboard'; route();
 }
 $('loginForm').onsubmit = async e => {
   e.preventDefault(); $('loginErr').textContent = '';
-  try { const r = await api('login', Object.fromEntries(new FormData(e.target))); USER = r.user; e.target.reset(); await start(); }
+  try { const r = await api('login', Object.fromEntries(new FormData(e.target))); USER = r.user; e.target.reset(); await start(r); }
   catch (er) { $('loginErr').textContent = er.message; }
 };
 
 // ---------- eventi ----------
 const actions = {
+  bulkTime: el => bulkHoursModal(el.dataset.pid ? Number(el.dataset.pid) : undefined), changePw: () => changePw(),
+  newUser: () => editUser(), editUser: el => editUser(USERS.find(u => u.id === Number(el.dataset.id))),
   logout: async () => { await api('logout', {}); location.hash = ''; showLogin(); },
   newProject: () => editProject(), editProject: el => editProject(by('projects', el.dataset.id)),
   exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Budget', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
   newTask: el => editTask(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTask: el => editTask(by('tasks', el.dataset.id)),
   newTime: el => editTime(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTime: el => editTime(by('time_entries', el.dataset.id)),
-  exportTime: () => csv('ore.csv', [['Data', 'Progetto', 'Persona', 'Attività', 'Ore', 'Note'], ...(vTime.rows || []).sort((a, b) => cmpStr(a.date, b.date)).map(t => [t.date, by('projects', t.project_id)?.name, t.person, by('tasks', t.task_id)?.title, String(t.hours).replace('.', ','), t.note])]),
+  exportTime: () => csv('ore.csv', [['Data', 'Progetto', 'Persona', 'Attività', 'Ore', 'Note', 'Costo orario', 'Costo'], ...(vTime.rows || []).sort((a, b) => cmpStr(a.date, b.date)).map(t => [t.date, by('projects', t.project_id)?.name, t.person, by('tasks', t.task_id)?.title, String(t.hours).replace('.', ','), t.note, t.cost_rate != null ? String(t.cost_rate).replace('.', ',') : '', String(r2(entryCost(t))).replace('.', ',')])]),
   newCost: el => editCost(null, Number(el.dataset.pid)), editCost: el => editCost(by('costs', el.dataset.id)),
   newClient: () => editClient(), editClient: el => editClient(by('clients', el.dataset.id)),
   pfAddLine: () => { pf.doc.lines.push(newLine()); pfLines(); pfRender(); },
@@ -508,7 +664,7 @@ document.addEventListener('change', async e => {
 });
 // drag & drop kanban
 let dragId = null;
-document.addEventListener('dragstart', e => { const c = e.target.closest?.('[data-task]'); if (c) { dragId = c.dataset.task; e.dataTransfer.effectAllowed = 'move'; } });
+document.addEventListener('dragstart', e => { const c = e.target.closest?.('[data-task]'); if (c && c.getAttribute('draggable') !== 'false') { dragId = c.dataset.task; e.dataTransfer.effectAllowed = 'move'; } });
 document.addEventListener('dragover', e => { const c = e.target.closest?.('[data-col]'); if (c && dragId) { e.preventDefault(); document.querySelectorAll('.col.over').forEach(x => x.classList.remove('over')); c.classList.add('over'); } });
 document.addEventListener('drop', async e => {
   const c = e.target.closest?.('[data-col]'); document.querySelectorAll('.col.over').forEach(x => x.classList.remove('over'));
@@ -520,5 +676,5 @@ document.addEventListener('drop', async e => {
 window.addEventListener('hashchange', () => { if (!$('app').hidden) route(); });
 
 // avvio: c'è già una sessione?
-api('me').then(r => { USER = r.user; return start(); }).catch(() => showLogin());
+api('me').then(r => { USER = r.user; return start(r); }).catch(() => showLogin());
 })();

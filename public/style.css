@@ -102,3 +102,17 @@ table.t td { padding:1.2mm 2mm; border-bottom:1px solid #ddd; vertical-align:top
   @page { size:A4; margin:0; }
 }
 @media (max-width:900px) { .pf { grid-template-columns:1fr; } .kanban { grid-template-columns:1fr; } .pf-form { position:static; max-height:none; } }
+
+/* ruoli */
+body.collab .econ-only { display:none !important; }
+body:not(.collab) .collab-only { display:none !important; }
+/* calendario ore */
+.cal-head { display:flex; align-items:center; justify-content:space-between; margin:6px 0; text-transform:capitalize; }
+.cal { display:grid; grid-template-columns:repeat(7,1fr); gap:3px; }
+.cal i { font-style:normal; font-size:11px; color:var(--mut); text-align:center; padding:2px 0; }
+.cal button { border:1px solid #d5d5d5; background:#fff; border-radius:5px; padding:7px 0; cursor:pointer; font:inherit; }
+.cal button.we { background:#f1f1f1; color:#888; } .cal button.tod { border-color:var(--blue); font-weight:bold; }
+.cal button.sel { background:var(--green-d); color:#fff; border-color:var(--green-d); }
+.bk-prev { max-height:180px; overflow-y:auto; margin-top:8px; display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:4px 12px; }
+.bk-prev > div { display:flex; align-items:center; gap:6px; font-size:13px; } .bk-prev span { flex:1; white-space:nowrap; }
+.bk-prev input { width:70px; padding:3px 5px; } .bk-prev .del { border:0; background:none; color:#a00; cursor:pointer; font-size:16px; }
