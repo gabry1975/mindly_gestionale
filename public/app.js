@@ -39,8 +39,7 @@ const clientOpts = sel => arrOpts([...DB.clients].sort((a, b) => cmpStr(a.name, 
 const projectOpts = (sel, blank, onlyStarted) => arrOpts([...DB.projects].filter(p => !onlyStarted || p.status !== 'preventivo').sort((a, b) => cmpStr(a.name, b.name)).map(p => [p.id, projLabel(p)]), sel, blank);
 const projLabel = p => (p.code ? p.code + ' · ' : '') + p.name;
 // suggerimenti nei moduli: solo le persone attive (utenti); per i filtri anche i nomi già presenti nei dati storici
-const KINDS = ['Sviluppo sito web - portale', 'Sviluppo ad hoc', 'Maintenance', 'Prodotti'];
-const kinds = () => [...new Set([...KINDS, ...DB.projects.map(p => String(p.kind || '').trim()).filter(Boolean)])].sort(cmpStr);
+const kinds = () => [...new Set([...(DB.categories || []).map(c => c.name), ...DB.projects.map(p => String(p.kind || '').trim()).filter(Boolean)])].sort(cmpStr);
 const people = () => [...(DB.people || [])].sort(cmpStr);
 const peopleAll = () => [...new Set([...(DB.people || []), ...DB.time_entries.map(t => t.person), ...DB.tasks.map(t => t.assignee)].filter(Boolean))].sort(cmpStr);
 
@@ -111,11 +110,12 @@ function metrics(p) {
   const costs = DB.costs.filter(c => c.project_id === p.id), pfs = DB.proformas.filter(f => f.project_id === p.id);
   const hours = sum(times, t => t.hours), expenses = sum(costs, c => c.amount);
   const hoursCost = sum(times, t => entryCost(t));
-  const workValue = hours * num(p.hourly_rate), internal = hoursCost + expenses;
+  // costi esterni previsti: contano nel margine finché le spese reali registrate non li superano (così non si contano due volte)
+  const extPlanned = sum(Array.isArray(p.ext_costs) ? p.ext_costs : [], x => x.amount), workValue = hours * num(p.hourly_rate), internal = hoursCost + Math.max(expenses, extPlanned);
   const invoiced = sum(pfs, f => f.imponibile), collected = sum(pfs.filter(f => f.status === 'pagata'), f => f.imponibile);
   const done = tasks.filter(t => t.status === 'fatto').length;
   const consumed = num(p.budget) ? (workValue + expenses) / num(p.budget) : null;
-  return { tasks, hours, hoursCost, expenses, workValue, internal, invoiced, collected, done, total: tasks.length, consumed, margin: invoiced - internal, pfs };
+  return { tasks, hours, hoursCost, expenses, extPlanned, workValue, internal, invoiced, collected, done, total: tasks.length, consumed, margin: invoiced - internal, pfs };
 }
 // costo di una registrazione ore: tariffa della persona al momento dell'inserimento; se manca, costo orario predefinito del progetto
 const entryCost = t => num(t.hours) * (t.cost_rate != null ? num(t.cost_rate) : num(by('projects', t.project_id)?.cost_rate));
@@ -176,22 +176,31 @@ function vDashboard() {
 const rateOfPerson = (name, p) => { const r = (DB.rates || {})[String(name || '').trim().toLowerCase()]; return r != null ? num(r) : num(p?.cost_rate); };
 function plan(p) {
   const rows = (Array.isArray(p.team) ? p.team : []).map(t => { const h = num(t.hours), rate = rateOfPerson(t.person, p); return { person: t.person, hours: h, rate, cost: h * rate }; });
+  const ext = (Array.isArray(p.ext_costs) ? p.ext_costs : []).filter(x => x.desc), extCost = sum(ext, x => x.amount);
   const quote = num(p.budget), vat = p.vat_rate == null || p.vat_rate === '' ? 22 : num(p.vat_rate), vatAmt = r2(quote * vat / 100), cost = sum(rows, r => r.cost);
-  return { rows, hours: sum(rows, r => r.hours), cost, quote, vat, vatAmt, gross: r2(quote + vatAmt), margin: quote - cost, marginPct: quote ? (quote - cost) / quote * 100 : null };
+  return { rows, ext, extCost, hours: sum(rows, r => r.hours), cost, quote, vat, vatAmt, gross: r2(quote + vatAmt), margin: quote - cost - extCost, marginPct: quote ? (quote - cost - extCost) / quote * 100 : null };
 }
 const teamRow = t => `<div class="teamrow"><input data-tp list="dl_team" placeholder="Persona" value="${esc(t.person || '')}"><input data-th type="number" step="any" min="0" placeholder="ore" value="${esc(t.hours ?? '')}"><span class="mut">ore</span><button type="button" class="del" data-trm title="Togli">×</button></div>`;
+const extRow = x => `<div class="teamrow"><input data-ed placeholder="Descrizione (es. grafico esterno, licenza, hosting)" value="${esc(x.desc || '')}" style="flex:2"><input data-ea type="number" step="any" min="0" placeholder="€" value="${esc(x.amount ?? '')}"><span class="mut">€</span><button type="button" class="del" data-erm title="Togli">×</button></div>`;
+const extGet = dlg => [...dlg.querySelectorAll('[data-ext] .teamrow')].map(r => ({ desc: r.querySelector('[data-ed]').value.trim(), amount: num(r.querySelector('[data-ea]').value) })).filter(x => x.desc && x.amount > 0);
+const extField = () => ({ k: 'ext_costs', t: 'custom', full: true,
+  html: v => `<label style="margin-top:14px">Costi esterni previsti (interventi di terzi, licenze, spese già note)</label><div data-ext>${(Array.isArray(v) && v.length ? v : []).map(extRow).join('')}</div><button type="button" class="btn light sm" data-ext-add>+ Aggiungi costo esterno</button>`,
+  get: extGet,
+  bind: dlg => { const box = dlg.querySelector('[data-ext]'), poke = () => dlg.dispatchEvent(new Event('input'));
+    box.addEventListener('click', e => { if (e.target.dataset.erm !== undefined) { e.target.closest('.teamrow').remove(); poke(); } });
+    dlg.querySelector('[data-ext-add]').onclick = () => { box.insertAdjacentHTML('beforeend', extRow({})); poke(); }; } });
 const teamField = () => ({ k: 'team', t: 'custom', full: true,
   html: v => `<label style="margin-top:14px">Assegnato a · ore ipotizzate per persona</label><div data-team>${(Array.isArray(v) && v.length ? v : [{}]).map(teamRow).join('')}</div>
     <button type="button" class="btn light sm" data-team-add>+ Aggiungi persona</button><datalist id="dl_team">${people().map(x => `<option value="${esc(x)}">`).join('')}</datalist><div class="plan-sum" data-plan-sum></div>`,
-  get: dlg => [...dlg.querySelectorAll('.teamrow')].map(r => ({ person: r.querySelector('[data-tp]').value.trim(), hours: num(r.querySelector('[data-th]').value) })).filter(x => x.person && x.hours > 0),
+  get: dlg => [...dlg.querySelectorAll('[data-team] .teamrow')].map(r => ({ person: r.querySelector('[data-tp]').value.trim(), hours: num(r.querySelector('[data-th]').value) })).filter(x => x.person && x.hours > 0),
   bind: dlg => {
     const box = dlg.querySelector('[data-team]'), out = dlg.querySelector('[data-plan-sum]'), val = n => dlg.querySelector(`[name=${n}]`)?.value;
     const draw = () => {
       const rows = teamField().get(dlg), q = num(val('budget')), vat = val('vat_rate') === '' ? 22 : num(val('vat_rate')), cr = num(val('cost_rate'));
       const noRate = rows.filter(r => (DB.rates || {})[r.person.toLowerCase()] == null && !cr).map(r => r.person);
-      const cost = sum(rows, r => r.hours * ((DB.rates || {})[r.person.toLowerCase()] ?? cr)), iva = r2(q * vat / 100), mg = q - cost;
+      const cost = sum(rows, r => r.hours * ((DB.rates || {})[r.person.toLowerCase()] ?? cr)), ext = sum(extGet(dlg), x => x.amount), iva = r2(q * vat / 100), mg = q - cost - ext;
       out.innerHTML = `<div>Totale con IVA: <b>${eur(q + iva)}</b> <span class="mut">(IVA ${vat}%: ${eur(iva)})</span></div>
-        <div>Ore ipotizzate: <b>${hrs(sum(rows, r => r.hours))}</b> · Costo previsto: <b>${eur(cost)}</b></div>
+        <div>Ore ipotizzate: <b>${hrs(sum(rows, r => r.hours))}</b> · Costo ore: <b>${eur(cost)}</b>${ext ? ` · Costi esterni: <b>${eur(ext)}</b>` : ''}</div>
         <div>Margine previsto: <b class="${mg < 0 ? 'late' : ''}">${eur(mg)}</b>${q ? ` <span class="mut">(${Math.round(mg / q * 100)}%)</span>` : ''}</div>
         ${noRate.length ? `<div class="mut">Nessuna tariffa oraria per: ${esc(noRate.join(', '))} (costo contato a 0)</div>` : ''}`;
     };
@@ -205,31 +214,66 @@ const clientField = () => ({ k: 'client_id', t: 'custom', full: true,
   html: v => `<label>Cliente</label><div style="display:flex;gap:8px"><select name="client_id" style="flex:1">${clientOpts(v)}</select><button type="button" class="btn light" data-new-client>+ Nuovo cliente</button></div>`,
   get: dlg => dlg.querySelector('[name=client_id]').value,
   bind: dlg => { dlg.querySelector('[data-new-client]').onclick = () => clientModal(null, row => { dlg.querySelector('[name=client_id]').innerHTML = clientOpts(row.id); toast('Cliente salvato in anagrafica'); }); } });
+const catOpts = sel => arrOpts(kinds().map(k => [k, k]), sel, '— nessuna —');
+const categoryField = () => ({ k: 'kind', t: 'custom', full: true,
+  html: v => `<label>Categoria</label><div style="display:flex;gap:8px"><select name="kind" style="flex:1">${catOpts(v)}</select><button type="button" class="btn light" data-new-cat>+ Nuova categoria</button></div>`,
+  get: dlg => dlg.querySelector('[name=kind]').value,
+  bind: dlg => { dlg.querySelector('[data-new-cat]').onclick = () => formModal('Nuova categoria', [{ k: 'name', l: 'Nome categoria', req: true }], {},
+    async o => { const row = await save('categories', { name: o.name }); dlg.querySelector('[name=kind]').innerHTML = catOpts(row.name); toast('Categoria aggiunta'); }); } });
+function manageCats() {
+  const cnt = n => DB.projects.filter(p => (p.kind || '') === n).length;
+  formModal('Categorie dei progetti', [{ k: 'cats', t: 'custom', full: true, html: () => '<div class="catbox"></div>', get: () => '',
+    bind: dlg => {
+      const box = dlg.querySelector('.catbox');
+      const draw = () => {
+        box.innerHTML = `${[...(DB.categories || [])].sort((a, b) => cmpStr(a.name, b.name)).map(c => `<div data-cat="${c.id}" style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><input value="${esc(c.name)}" data-orig="${esc(c.name)}" style="flex:1"><span class="mut" style="width:80px">${cnt(c.name)} progetti</span><button type="button" class="btn light sm" data-cat-del title="Elimina">✕</button></div>`).join('') || '<div class="mut">Nessuna categoria</div>'}
+        <div style="display:flex;gap:8px;margin-top:10px"><input data-cat-new placeholder="Nuova categoria…" style="flex:1"><button type="button" class="btn light" data-cat-add>+ Aggiungi</button></div>
+        <div class="mut" style="margin-top:8px">Rinomina il testo e premi Invio o esci dal campo. Eliminando una categoria i suoi progetti restano, ma senza categoria.</div>`;
+        const run = async fn => { try { await fn(); await reload(); draw(); rerender(); } catch (e) { toast(e.message); draw(); } };
+        box.querySelectorAll('[data-cat]').forEach(r => {
+          const id = Number(r.dataset.cat), inp = r.querySelector('input');
+          inp.onchange = () => { if (inp.value.trim() && inp.value.trim() !== inp.dataset.orig) run(() => save('categories', { id, name: inp.value })); else inp.value = inp.dataset.orig; };
+          inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } };
+          r.querySelector('[data-cat-del]').onclick = () => { if (confirm(`Eliminare la categoria “${inp.dataset.orig}”?`)) run(() => api('delete', { table: 'categories', id })); };
+        });
+        const ni = box.querySelector('[data-cat-new]');
+        const add = () => { if (ni.value.trim()) run(() => save('categories', { name: ni.value })); };
+        box.querySelector('[data-cat-add]').onclick = add; ni.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+      };
+      draw();
+    } }], {}, async () => {});
+}
 const projFields = () => [
-  { k: 'code', l: 'Codice' }, { k: 'name', l: 'Nome progetto', req: true }, { k: 'kind', l: 'Tipologia (scegli o scrivine una nuova)', list: kinds, full: true },
+  { k: 'code', l: 'Codice' }, { k: 'name', l: 'Nome progetto', req: true }, categoryField(),
   clientField(),
   { k: 'status', l: 'Stato', t: 'select', o: v => opts(PSTAT, v || 'preventivo') }, { k: 'manager', l: 'Responsabile', list: people },
   { k: 'start_date', l: 'Inizio', t: 'date' }, { k: 'end_date', l: 'Fine prevista', t: 'date' },
   { k: 'budget', l: 'Totale esposto al cliente (€, senza IVA)', t: 'number' }, { k: 'vat_rate', l: 'IVA %', t: 'number' }, { k: 'hourly_rate', l: 'Tariffa oraria vendita (€/h)', t: 'number' },
-  { k: 'cost_rate', l: 'Costo orario predefinito (€/h) – se la persona non ha tariffa', t: 'number' }, teamField(), { k: 'notes', l: 'Note', t: 'textarea', full: true },
+  { k: 'cost_rate', l: 'Costo orario predefinito (€/h) – se la persona non ha tariffa', t: 'number' }, teamField(), extField(), { k: 'notes', l: 'Note', t: 'textarea', full: true },
 ];
 const editProject = p => formModal(p ? 'Modifica progetto' : 'Nuovo progetto', projFields(), p ? { ...p, vat_rate: p.vat_rate ?? 22 } : { status: 'preventivo', vat_rate: 22 },
   async o => { const row = await save('projects', { ...o, id: p?.id }); if (!p) location.hash = '#/progetti/' + row.id; else rerender(); },
   p && (async () => { await del('projects', p.id); location.hash = '#/progetti'; }));
 
+const catRows = rows => { const g = {}; rows.forEach(p => { const k = p.kind || 'Senza categoria', m = metrics(p), o = g[k] || (g[k] = { k, n: 0, budget: 0, inv: 0, col: 0 }); o.n++; o.budget += num(p.budget); o.inv += m.invoiced; o.col += m.collected; }); return Object.values(g).sort((a, b) => b.inv - a.inv || cmpStr(a.k, b.k)); };
+const catSummary = rows => { const c = catRows(rows); return `<div class="card econ-only" style="margin-bottom:14px"><div class="bar" style="margin:0 0 8px"><h2 style="margin:0">Fatturato per categoria</h2><span class="mut">(sui progetti qui sotto, secondo i filtri attivi)</span><span class="sp"></span><button class="btn light sm" data-act="exportCats">Esporta CSV</button></div>
+  <table class="list"><thead><tr><th>Categoria</th><th class="r">Progetti</th><th class="r">Esposto (senza IVA)</th><th class="r">Fatturato</th><th class="r">Incassato</th></tr></thead><tbody>${c.map(o => `<tr><td>${esc(o.k)}</td><td class="r">${o.n}</td><td class="r">${eur0(o.budget)}</td><td class="r">${eur0(o.inv)}</td><td class="r">${eur0(o.col)}</td></tr>`).join('')}
+  <tr><td><b>Totale</b></td><td class="r"><b>${sum(c, o => o.n)}</b></td><td class="r"><b>${eur0(sum(c, o => o.budget))}</b></td><td class="r"><b>${eur0(sum(c, o => o.inv))}</b></td><td class="r"><b>${eur0(sum(c, o => o.col))}</b></td></tr></tbody></table></div>`; };
 function vProjects(id) {
   if (id) return vProject(Number(id));
   const f = vProjects.f || (vProjects.f = { q: '', st: 'attivi', kind: '' });
   const rows = DB.projects.filter(p => (f.st === 'tutti' || (f.st === 'attivi' ? ['preventivo', 'in_corso', 'sospeso'].includes(p.status) : p.status === f.st)) &&
-    (!f.kind || (p.kind || '') === f.kind) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
+    (!f.kind || (f.kind === '__none' ? !p.kind : (p.kind || '') === f.kind)) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
   $('view').innerHTML = `<div class="bar"><h1>Progetti</h1><input id="fq" placeholder="Cerca…" value="${esc(f.q)}">
-    <select id="fk"><option value="">Tutte le tipologie</option>${arrOpts(kinds().map(k => [k, k]), f.kind)}</select><select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
-    <button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
-  ${rows.length ? `<table class="list"><thead><tr><th>Progetto</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
-  ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.kind, p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
+    <select id="fk"><option value="">Tutte le categorie</option>${arrOpts([...kinds().map(k => [k, k]), ['__none', 'Senza categoria']], f.kind)}</select><select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
+    <button class="btn econ-only" data-act="manageCats">Categorie</button><button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
+  ${rows.length ? `${catSummary(rows)}<table class="list"><thead><tr><th>Progetto</th><th>Categoria</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
+  ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(p.kind || '')}</td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
   <td class="nowrap ${late(p.end_date, p.status) ? 'late' : ''}">${fdate(p.end_date)}</td><td style="width:110px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total}</div></td><td class="nowrap">${hrs(m.hours)}</td>
   <td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r econ-only">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
   $('fst').value = f.st;
+  vProjects.rows = rows;
+  $('fk').value = f.kind;
   $('fk').onchange = e => { f.kind = e.target.value; rerender(); };
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
   $('fst').onchange = e => { f.st = e.target.value; rerender(); };
@@ -248,7 +292,7 @@ function vProject(id) {
     <div class="card kpi"><div class="l">Ore lavorate<span class="collab-only"> (le mie)</span></div><div class="v">${hrs(m.hours)}</div><div class="s econ-only">valore ${eur0(m.workValue)} · costo ${eur0(m.hoursCost)}</div></div>
     <div class="card kpi econ-only"><div class="l">Esposto al cliente</div><div class="v">${p.budget ? eur0(p.budget) : '—'}</div><div class="s ${m.consumed > 1 ? 'bad' : ''}">${p.budget ? 'IVA incl. ' + eur0(plan(p).gross) + (m.consumed === null ? '' : ' · ') : ''}${m.consumed === null ? '' : 'consumato ' + Math.round(m.consumed * 100) + '% (ore + spese)'}</div></div>
     <div class="card kpi econ-only"><div class="l">Fatturato (proforma)</div><div class="v">${eur0(m.invoiced)}</div><div class="s">incassato ${eur0(m.collected)} · da incassare ${eur0(m.invoiced - m.collected)}</div></div>
-    <div class="card kpi econ-only"><div class="l">Margine</div><div class="v ${m.margin < 0 ? 'late' : ''}">${eur0(m.margin)}</div><div class="s">costi ${eur0(m.internal)} (ore interne + spese)</div></div>
+    <div class="card kpi econ-only"><div class="l">Margine</div><div class="v ${m.margin < 0 ? 'late' : ''}">${eur0(m.margin)}</div><div class="s">costi ${eur0(m.internal)} (ore interne + ${m.extPlanned > m.expenses ? 'costi esterni previsti' : 'spese'})</div></div>
   </div>
   ${planCard(p)}
   <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<a class="${k === projTab ? 'on' : ''} ${['costi', 'proforma'].includes(k) ? 'econ-only' : ''}" data-tab="${k}">${v}</a>`).join('')}</div><div id="tabBody"></div>`;
@@ -262,16 +306,17 @@ function vProject(id) {
 }
 
 function planCard(p) {
-  const pl = plan(p); if (!pl.rows.length && !pl.quote) return '';
+  const pl = plan(p); if (!pl.rows.length && !pl.quote && !pl.ext.length) return '';
   const actual = who => sum(DB.time_entries.filter(t => t.project_id === p.id && String(t.person || '').trim().toLowerCase() === String(who).trim().toLowerCase()), t => t.hours);
   return `<div class="card econ-only" style="margin-top:14px"><h2>Piano economico${p.status === 'preventivo' ? ' · previsione' : ''}</h2>
     <div style="display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start">
-    <table class="list" style="box-shadow:none;flex:2;min-width:340px"><thead><tr><th>Assegnato a</th><th class="r">Ore ipotizzate</th><th class="r">Ore effettive</th><th class="r">Costo orario</th><th class="r">Costo previsto</th></tr></thead><tbody>
+    <div style="flex:2;min-width:340px"><table class="list" style="box-shadow:none"><thead><tr><th>Assegnato a</th><th class="r">Ore ipotizzate</th><th class="r">Ore effettive</th><th class="r">Costo orario</th><th class="r">Costo previsto</th></tr></thead><tbody>
     ${pl.rows.map(r => `<tr><td>${esc(r.person)}</td><td class="r">${hrs(r.hours)}</td><td class="r">${hrs(actual(r.person))}</td><td class="r">${r.rate ? eur(r.rate) : '<span class="mut" title="Nessuna tariffa">—</span>'}</td><td class="r">${eur(r.cost)}</td></tr>`).join('') || '<tr><td colspan="5" class="mut">Nessuna persona assegnata: aggiungila da Modifica.</td></tr>'}</tbody>
     <tfoot><tr><td>Totale</td><td class="r">${hrs(pl.hours)}</td><td class="r">${hrs(sum(pl.rows, r => actual(r.person)))}</td><td></td><td class="r">${eur(pl.cost)}</td></tr></tfoot></table>
+    ${pl.ext.length ? `<table class="list" style="box-shadow:none;margin-top:12px"><thead><tr><th>Costi esterni previsti</th><th class="r">Importo</th></tr></thead><tbody>${pl.ext.map(x => `<tr><td>${esc(x.desc)}</td><td class="r">${eur(x.amount)}</td></tr>`).join('')}</tbody><tfoot><tr><td>Totale costi esterni</td><td class="r">${eur(pl.extCost)}</td></tr></tfoot></table>` : ''}</div>
     <table class="calc" style="flex:1;min-width:260px"><tr><td>Totale esposto al cliente (senza IVA)</td><td class="r"><b>${eur(pl.quote)}</b></td></tr>
       <tr><td>IVA ${pl.vat}%</td><td class="r">${eur(pl.vatAmt)}</td></tr><tr><td>Totale con IVA</td><td class="r"><b>${eur(pl.gross)}</b></td></tr>
-      <tr><td>Costo previsto delle ore</td><td class="r">${eur(pl.cost)}</td></tr>
+      <tr><td>Costo previsto delle ore</td><td class="r">${eur(pl.cost)}</td></tr>${pl.extCost ? `<tr><td>Costi esterni previsti</td><td class="r">${eur(pl.extCost)}</td></tr>` : ''}
       <tr><td><b>Margine previsto</b></td><td class="r"><b class="${pl.margin < 0 ? 'late' : ''}">${eur(pl.margin)}</b>${pl.marginPct == null ? '' : ` <span class="mut">(${Math.round(pl.marginPct)}%)</span>`}</td></tr></table></div></div>`;
 }
 function kanban(pid) {
@@ -659,8 +704,9 @@ const actions = {
   bulkTime: el => bulkHoursModal(el.dataset.pid ? Number(el.dataset.pid) : undefined), changePw: () => changePw(),
   newUser: () => editUser(), editUser: el => editUser(USERS.find(u => u.id === Number(el.dataset.id))),
   logout: async () => { await api('logout', {}); location.hash = ''; showLogin(); },
+  manageCats: () => manageCats(), exportCats: () => csv('fatturato-per-categoria.csv', [['Categoria', 'Progetti', 'Esposto (senza IVA)', 'Fatturato', 'Incassato'], ...catRows(vProjects.rows || []).map(o => [o.k, o.n, r2(o.budget), r2(o.inv), r2(o.col)])]),
   newProject: () => editProject(), editProject: el => editProject(by('projects', el.dataset.id)),
-  exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Tipologia', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, p.kind, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
+  exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Categoria', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, p.kind, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
   newTask: el => editTask(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTask: el => editTask(by('tasks', el.dataset.id)),
   newTime: el => editTime(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTime: el => editTime(by('time_entries', el.dataset.id)),
   exportTime: () => csv('ore.csv', [['Data', 'Progetto', 'Persona', 'Attività', 'Ore', 'Note', 'Costo orario', 'Costo'], ...(vTime.rows || []).sort((a, b) => cmpStr(a.date, b.date)).map(t => [t.date, by('projects', t.project_id)?.name, t.person, by('tasks', t.task_id)?.title, String(t.hours).replace('.', ','), t.note, t.cost_rate != null ? String(t.cost_rate).replace('.', ',') : '', String(r2(entryCost(t))).replace('.', ',')])]),

@@ -23,10 +23,11 @@ $in = $isPost ? (json_decode((string)file_get_contents('php://input'), true) ?: 
 // ---------- schema ----------
 $T = [
     'clients'      => ['cols' => ['name', 'piva', 'cf', 'address', 'civ', 'cap', 'city', 'prov', 'country', 'sdi', 'pec', 'email', 'phone', 'notes'], 'req' => ['name'], 'num' => []],
-    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'manager', 'team', 'notes', 'kind'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate']],
+    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'manager', 'team', 'ext_costs', 'notes', 'kind'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate']],
     'tasks'        => ['cols' => ['project_id', 'title', 'status', 'priority', 'assignee', 'due_date', 'est_hours', 'notes'], 'req' => ['project_id', 'title'], 'num' => ['project_id', 'est_hours']],
     'time_entries' => ['cols' => ['project_id', 'task_id', 'date', 'person', 'hours', 'note'], 'req' => ['project_id', 'date', 'hours'], 'num' => ['project_id', 'task_id', 'hours']],
     'costs'        => ['cols' => ['project_id', 'date', 'description', 'supplier', 'amount'], 'req' => ['project_id', 'date', 'amount'], 'num' => ['project_id', 'amount']],
+    'categories'   => ['cols' => ['name'], 'req' => ['name'], 'num' => []],
     'proformas'    => ['cols' => ['number', 'date', 'due_date', 'client_id', 'project_id', 'status', 'status_date', 'imponibile', 'iva', 'totale', 'doc'], 'req' => ['number'], 'num' => ['client_id', 'project_id', 'imponibile', 'iva', 'totale']],
 ];
 
@@ -43,7 +44,8 @@ try {
 $REFS = ['projects' => ['client_id' => ['clients', 'SET NULL']], 'tasks' => ['project_id' => ['projects', 'CASCADE']],
     'time_entries' => ['project_id' => ['projects', 'CASCADE'], 'task_id' => ['tasks', 'SET NULL']], 'costs' => ['project_id' => ['projects', 'CASCADE']],
     'proformas' => ['client_id' => ['clients', 'SET NULL'], 'project_id' => ['projects', 'SET NULL']]];
-foreach (['clients', 'projects', 'tasks', 'time_entries', 'costs', 'proformas'] as $t) {
+$catIsNew = !$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='categories'")->fetchColumn();
+foreach (['clients', 'projects', 'tasks', 'time_entries', 'costs', 'proformas', 'categories'] as $t) {
     $cols = ['id INTEGER PRIMARY KEY AUTOINCREMENT'];
     foreach ($T[$t]['cols'] as $c) {
         $ty = in_array($c, $T[$t]['num'], true) ? (substr($c, -3) === '_id' ? 'INTEGER' : 'REAL') : 'TEXT';
@@ -52,7 +54,15 @@ foreach (['clients', 'projects', 'tasks', 'time_entries', 'costs', 'proformas'] 
     }
     $cols[] = 'created_at TEXT'; $cols[] = 'updated_at TEXT';
     if ($t === 'proformas') $cols[] = 'UNIQUE(number)';
+    if ($t === 'categories') $cols[] = 'UNIQUE(name COLLATE NOCASE)';
     $pdo->exec("CREATE TABLE IF NOT EXISTS $t (" . implode(', ', $cols) . ')');
+}
+
+// Categorie dei progetti: elenco gestibile; alla prima creazione parte dalle categorie di base + quelle già usate nei progetti.
+if ($catIsNew) {
+    $seed = array_merge(['Sviluppo sito web - portale', 'Sviluppo ad hoc', 'Maintenance', 'Prodotti'], array_column($pdo->query("SELECT DISTINCT kind FROM projects WHERE kind IS NOT NULL AND trim(kind) <> ''")->fetchAll(PDO::FETCH_ASSOC), 'kind'));
+    $ins = $pdo->prepare('INSERT OR IGNORE INTO categories (name, created_at, updated_at) VALUES (?, ?, ?)');
+    foreach ($seed as $nm0) $ins->execute([$nm0, date('c'), date('c')]);
 }
 
 // ---------- utenti e permessi ----------
@@ -64,6 +74,7 @@ function addCol(PDO $pdo, string $t, string $c, string $ty): void { foreach ($pd
 addCol($pdo, 'users', 'cost_rate', 'REAL');          // costo orario interno della persona (€/h)
 addCol($pdo, 'projects', 'vat_rate', 'REAL');         // IVA % applicata al totale esposto al cliente (default 22)
 addCol($pdo, 'projects', 'team', 'TEXT');             // persone assegnate con ore ipotizzate: [{person, hours}]
+addCol($pdo, 'projects', 'ext_costs', 'TEXT');        // costi esterni previsti: [{desc, amount}]
 addCol($pdo, 'projects', 'kind', 'TEXT');             // tipologia del progetto (testo libero con suggerimenti)
 addCol($pdo, 'users', 'email', 'TEXT');
 addCol($pdo, 'users', 'must_change', 'INTEGER DEFAULT 0');   // 1 = deve scegliere una nuova password al prossimo accesso
@@ -192,6 +203,10 @@ function cleanRec(array $spec, array $rec): array {
             $v = array_values(array_filter(array_map(fn($x) => ['person' => mb_substr(trim((string)($x['person'] ?? '')), 0, 100), 'hours' => round((float)str_replace(',', '.', (string)($x['hours'] ?? 0)), 2)], $v), fn($x) => $x['person'] !== '' && $x['hours'] >= 0 && $x['hours'] <= 10000));
             $v = json_encode($v, JSON_UNESCAPED_UNICODE);
         }
+        elseif ($c === 'ext_costs' && is_array($v)) {   // costi esterni previsti: solo righe valide
+            $v = array_values(array_filter(array_map(fn($x) => ['desc' => mb_substr(trim((string)($x['desc'] ?? '')), 0, 200), 'amount' => round((float)str_replace(',', '.', (string)($x['amount'] ?? 0)), 2)], $v), fn($x) => $x['desc'] !== '' && $x['amount'] >= 0 && $x['amount'] <= 100000000));
+            $v = json_encode($v, JSON_UNESCAPED_UNICODE);
+        }
         elseif ($c === 'doc' && is_array($v)) $v = json_encode($v, JSON_UNESCAPED_UNICODE);
         elseif (is_string($v)) $v = mb_substr($v, 0, 5000);
         $o[$c] = $v;
@@ -205,6 +220,7 @@ function fetchRow(PDO $pdo, string $t, int $id): ?array {
 function decodeRow(string $t, array $r): array {
     if ($t === 'proformas' && isset($r['doc'])) $r['doc'] = json_decode((string)$r['doc'], true);
     if ($t === 'projects' && isset($r['team'])) $r['team'] = json_decode((string)$r['team'], true) ?: [];
+    if ($t === 'projects' && array_key_exists('ext_costs', $r)) $r['ext_costs'] = json_decode((string)$r['ext_costs'], true) ?: [];
     return $r;
 }
 
@@ -215,7 +231,7 @@ switch ($action) {
         foreach (array_keys($T) as $t) $o[$t] = array_map(fn($r) => decodeRow($t, $r), $pdo->query("SELECT * FROM $t ORDER BY id")->fetchAll(PDO::FETCH_ASSOC));
         if ($isCollab) {   // il collaboratore non riceve MAI dati economici (filtrati qui, non solo nascosti nell'interfaccia)
             $o['clients'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], $o['clients']);
-            $o['projects'] = array_map(function ($pr) { foreach (['budget', 'vat_rate', 'hourly_rate', 'cost_rate'] as $k) unset($pr[$k]);
+            $o['projects'] = array_map(function ($pr) { foreach (['budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'ext_costs'] as $k) unset($pr[$k]);
                 if (is_array($pr['team'] ?? null)) $pr['team'] = array_map(fn($x) => ['person' => $x['person']], $pr['team']);   // il collaboratore vede chi è assegnato, non le ore ipotizzate
                 return $pr; }, $o['projects']);
             $o['time_entries'] = array_values(array_filter($o['time_entries'], fn($t) => $t['person'] === $myName));
@@ -258,6 +274,17 @@ switch ($action) {
             $before = $id ? fetchRow($pdo, $t, $id) : null;
             if (!$before || (int)$before['project_id'] !== (int)$d['project_id']) assertProjectStarted($pdo, $d['project_id']);
         }
+        if ($t === 'projects' && !empty($d['kind'])) {   // la categoria digitata entra nell'elenco (se non c'è già)
+            $d['kind'] = mb_substr(trim($d['kind']), 0, 100);
+            $ex0 = $pdo->prepare('SELECT name FROM categories WHERE name = ? COLLATE NOCASE'); $ex0->execute([$d['kind']]); $nm1 = $ex0->fetchColumn();
+            if ($nm1 !== false) $d['kind'] = $nm1; else $pdo->prepare('INSERT INTO categories (name, created_at, updated_at) VALUES (?, ?, ?)')->execute([$d['kind'], date('c'), date('c')]);
+        }
+        if ($t === 'categories') {
+            $d['name'] = mb_substr(trim((string)($d['name'] ?? '')), 0, 100); if ($d['name'] === '') out(['error' => 'Nome categoria obbligatorio'], 400);
+            $dup = $pdo->prepare('SELECT id FROM categories WHERE name = ? COLLATE NOCASE AND id <> ?'); $dup->execute([$d['name'], $id]);
+            if ($dup->fetchColumn()) out(['error' => 'Esiste già una categoria con questo nome'], 400);
+            if ($id) { $old = fetchRow($pdo, 'categories', $id); if ($old && $old['name'] !== $d['name']) $pdo->prepare('UPDATE projects SET kind = ? WHERE kind = ?')->execute([$d['name'], $old['name']]); }
+        }
         if ($id) {
             $cur = fetchRow($pdo, $t, $id); if (!$cur) out(['error' => 'non trovato'], 404);
             $merged = array_merge($cur, $d);
@@ -283,6 +310,7 @@ switch ($action) {
         $t = (string)($in['table'] ?? ''); if (!isset($T[$t])) out(['error' => 'tabella sconosciuta'], 400);
         $did = (int)($in['id'] ?? 0);
         if ($isCollab) { $curD = $t === 'time_entries' ? fetchRow($pdo, $t, $did) : null; if (!$curD || $curD['person'] !== $myName) forbid(); }
+        if ($t === 'categories' && ($c0 = fetchRow($pdo, 'categories', $did))) $pdo->prepare('UPDATE projects SET kind = NULL WHERE kind = ?')->execute([$c0['name']]);
         $pdo->prepare("DELETE FROM $t WHERE id = ?")->execute([$did]);
         out(['ok' => true]);
     }
