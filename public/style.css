@@ -122,3 +122,4 @@ body:not(.collab) .collab-only { display:none !important; }
 .teamrow { display:flex; align-items:center; gap:8px; margin-bottom:6px; } .teamrow input[data-tp] { flex:3; } .teamrow input[data-th] { flex:1; min-width:70px; }
 .teamrow .del { border:0; background:none; color:#a00; cursor:pointer; font-size:18px; }
 .plan-sum { background:#f6f8e8; border:1px solid #d9e2a0; border-radius:6px; padding:8px 12px; margin-top:10px; font-size:13px; line-height:1.7; }
+.teamrow input[data-ed] { flex:3; min-width:200px; } .teamrow input[data-ea] { flex:1; min-width:90px; max-width:140px; }
