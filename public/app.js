@@ -182,10 +182,10 @@ function plan(p) {
 }
 const teamRow = t => `<div class="teamrow"><input data-tp list="dl_team" placeholder="Persona" value="${esc(t.person || '')}"><input data-th type="number" step="any" min="0" placeholder="ore" value="${esc(t.hours ?? '')}"><span class="mut">ore</span><button type="button" class="del" data-trm title="Togli">×</button></div>`;
 const extRow = x => `<div class="teamrow"><input data-ed placeholder="Descrizione (es. grafico esterno, licenza, hosting)" value="${esc(x.desc || '')}" style="flex:2"><input data-ea type="number" step="any" min="0" placeholder="€" value="${esc(x.amount ?? '')}"><span class="mut">€</span><button type="button" class="del" data-erm title="Togli">×</button></div>`;
-const extGet = dlg => [...dlg.querySelectorAll('[data-ext] .teamrow')].map(r => ({ desc: r.querySelector('[data-ed]').value.trim(), amount: num(r.querySelector('[data-ea]').value) })).filter(x => x.desc && x.amount > 0);
+const extGet = (dlg, all) => [...dlg.querySelectorAll('[data-ext] .teamrow')].map(r => ({ desc: r.querySelector('[data-ed]').value.trim(), amount: num(r.querySelector('[data-ea]').value) })).filter(x => all ? (x.desc || x.amount) : (x.desc && x.amount > 0));
 const extField = () => ({ k: 'ext_costs', t: 'custom', full: true,
-  html: v => `<label style="margin-top:14px">Costi esterni previsti (interventi di terzi, licenze, spese già note)</label><div data-ext>${(Array.isArray(v) && v.length ? v : []).map(extRow).join('')}</div><button type="button" class="btn light sm" data-ext-add>+ Aggiungi costo esterno</button>`,
-  get: extGet,
+  html: v => `<label style="margin-top:14px">Costi esterni previsti (interventi di terzi, licenze, spese già note)</label><div class="mut" style="margin-bottom:6px">Premi “+ Aggiungi costo esterno”, scrivi descrizione e importo, poi “Salva” in fondo alla finestra. Li ritrovi nel Piano economico e nella scheda Costi del progetto.</div><div data-ext>${(Array.isArray(v) && v.length ? v : []).map(extRow).join('')}</div><button type="button" class="btn light sm" data-ext-add>+ Aggiungi costo esterno</button>`,
+  get: dlg => extGet(dlg, true),
   bind: dlg => { const box = dlg.querySelector('[data-ext]'), poke = () => dlg.dispatchEvent(new Event('input'));
     box.addEventListener('click', e => { if (e.target.dataset.erm !== undefined) { e.target.closest('.teamrow').remove(); poke(); } });
     dlg.querySelector('[data-ext-add]').onclick = () => { box.insertAdjacentHTML('beforeend', extRow({})); poke(); }; } });
@@ -252,7 +252,8 @@ const projFields = () => [
   { k: 'cost_rate', l: 'Costo orario predefinito (€/h) – se la persona non ha tariffa', t: 'number' }, teamField(), extField(), { k: 'notes', l: 'Note', t: 'textarea', full: true },
 ];
 const editProject = p => formModal(p ? 'Modifica progetto' : 'Nuovo progetto', projFields(), p ? { ...p, vat_rate: p.vat_rate ?? 22 } : { status: 'preventivo', vat_rate: 22 },
-  async o => { const row = await save('projects', { ...o, id: p?.id }); if (!p) location.hash = '#/progetti/' + row.id; else rerender(); },
+  async o => { if ((o.ext_costs || []).some(x => !x.desc || !(x.amount > 0))) throw new Error('Costo esterno incompleto: servono sia la descrizione sia un importo maggiore di 0 (oppure togli la riga con ×).');
+    const row = await save('projects', { ...o, id: p?.id }); if (!p) location.hash = '#/progetti/' + row.id; else rerender(); },
   p && (async () => { await del('projects', p.id); location.hash = '#/progetti'; }));
 
 const catRows = rows => { const g = {}; rows.forEach(p => { const k = p.kind || 'Senza categoria', m = metrics(p), o = g[k] || (g[k] = { k, n: 0, budget: 0, inv: 0, col: 0 }); o.n++; o.budget += num(p.budget); o.inv += m.invoiced; o.col += m.collected; }); return Object.values(g).sort((a, b) => b.inv - a.inv || cmpStr(a.k, b.k)); };
@@ -396,7 +397,9 @@ const editCost = (c, pid) => formModal(c ? 'Modifica costo' : 'Nuovo costo', [
   async o => { await save('costs', { ...o, project_id: c?.project_id || pid, id: c?.id }); rerender(); }, c && (async () => { await del('costs', c.id); rerender(); }));
 function costTable(pid) {
   const rows = DB.costs.filter(c => c.project_id === pid).sort((a, b) => cmpStr(b.date, a.date));
-  return `<div class="bar">${by('projects', pid)?.status === 'preventivo' ? '<span class="mut">Progetto in attesa: avvialo per registrare i costi.</span>' : `<button class="btn primary" data-act="newCost" data-pid="${pid}">+ Nuovo costo</button>`}</div>` + (rows.length ? `<table class="list"><thead><tr><th>Data</th><th>Descrizione</th><th>Fornitore</th><th class="r">Importo</th></tr></thead><tbody>
+  const ext = (by('projects', pid)?.ext_costs || []).filter(x => x.desc);
+  const extBox = ext.length ? `<div class="card econ-only" style="margin-bottom:14px"><h2>Costi esterni previsti</h2><table class="list" style="box-shadow:none"><tbody>${ext.map(x => `<tr><td>${esc(x.desc)}</td><td class="r">${eur(x.amount)}</td></tr>`).join('')}</tbody><tfoot><tr><td>Totale previsto</td><td class="r">${eur(sum(ext, x => x.amount))}</td></tr></tfoot></table><div class="mut" style="margin-top:6px">Sono una previsione inserita nel progetto (Modifica). Contano nel margine finché le spese reali qui sotto non le superano.</div></div>` : '';
+  return extBox + `<div class="bar">${by('projects', pid)?.status === 'preventivo' ? '<span class="mut">Progetto in attesa: avvialo per registrare i costi.</span>' : `<button class="btn primary" data-act="newCost" data-pid="${pid}">+ Nuovo costo</button>`}</div>` + (rows.length ? `<table class="list"><thead><tr><th>Data</th><th>Descrizione</th><th>Fornitore</th><th class="r">Importo</th></tr></thead><tbody>
   ${rows.map(c => `<tr class="click" data-act="editCost" data-id="${c.id}"><td class="nowrap">${fdate(c.date)}</td><td>${esc(c.description || '')}</td><td>${esc(c.supplier || '')}</td><td class="r">${eur(c.amount)}</td></tr>`).join('')}</tbody>
   <tfoot><tr><td colspan="3">Totale spese</td><td class="r">${eur(sum(rows, c => c.amount))}</td></tr></tfoot></table>` : '<div class="empty">Nessuna spesa registrata (fornitori, trasferte, licenze…)</div>');
 }
