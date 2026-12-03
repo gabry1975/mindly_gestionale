@@ -23,7 +23,7 @@ $in = $isPost ? (json_decode((string)file_get_contents('php://input'), true) ?: 
 // ---------- schema ----------
 $T = [
     'clients'      => ['cols' => ['name', 'piva', 'cf', 'address', 'civ', 'cap', 'city', 'prov', 'country', 'sdi', 'pec', 'email', 'phone', 'notes'], 'req' => ['name'], 'num' => []],
-    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'manager', 'team', 'notes'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate']],
+    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'manager', 'team', 'notes', 'kind'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate']],
     'tasks'        => ['cols' => ['project_id', 'title', 'status', 'priority', 'assignee', 'due_date', 'est_hours', 'notes'], 'req' => ['project_id', 'title'], 'num' => ['project_id', 'est_hours']],
     'time_entries' => ['cols' => ['project_id', 'task_id', 'date', 'person', 'hours', 'note'], 'req' => ['project_id', 'date', 'hours'], 'num' => ['project_id', 'task_id', 'hours']],
     'costs'        => ['cols' => ['project_id', 'date', 'description', 'supplier', 'amount'], 'req' => ['project_id', 'date', 'amount'], 'num' => ['project_id', 'amount']],
@@ -64,6 +64,7 @@ function addCol(PDO $pdo, string $t, string $c, string $ty): void { foreach ($pd
 addCol($pdo, 'users', 'cost_rate', 'REAL');          // costo orario interno della persona (€/h)
 addCol($pdo, 'projects', 'vat_rate', 'REAL');         // IVA % applicata al totale esposto al cliente (default 22)
 addCol($pdo, 'projects', 'team', 'TEXT');             // persone assegnate con ore ipotizzate: [{person, hours}]
+addCol($pdo, 'projects', 'kind', 'TEXT');             // tipologia del progetto (testo libero con suggerimenti)
 addCol($pdo, 'users', 'email', 'TEXT');
 addCol($pdo, 'users', 'must_change', 'INTEGER DEFAULT 0');   // 1 = deve scegliere una nuova password al prossimo accesso
 addCol($pdo, 'time_entries', 'cost_rate', 'REAL');   // tariffa applicata a quella registrazione (fotografata al momento dell'inserimento)

@@ -39,6 +39,8 @@ const clientOpts = sel => arrOpts([...DB.clients].sort((a, b) => cmpStr(a.name, 
 const projectOpts = (sel, blank, onlyStarted) => arrOpts([...DB.projects].filter(p => !onlyStarted || p.status !== 'preventivo').sort((a, b) => cmpStr(a.name, b.name)).map(p => [p.id, projLabel(p)]), sel, blank);
 const projLabel = p => (p.code ? p.code + ' · ' : '') + p.name;
 // suggerimenti nei moduli: solo le persone attive (utenti); per i filtri anche i nomi già presenti nei dati storici
+const KINDS = ['Sviluppo sito web - portale', 'Sviluppo ad hoc', 'Maintenance', 'Prodotti'];
+const kinds = () => [...new Set([...KINDS, ...DB.projects.map(p => String(p.kind || '').trim()).filter(Boolean)])].sort(cmpStr);
 const people = () => [...(DB.people || [])].sort(cmpStr);
 const peopleAll = () => [...new Set([...(DB.people || []), ...DB.time_entries.map(t => t.person), ...DB.tasks.map(t => t.assignee)].filter(Boolean))].sort(cmpStr);
 
@@ -204,7 +206,7 @@ const clientField = () => ({ k: 'client_id', t: 'custom', full: true,
   get: dlg => dlg.querySelector('[name=client_id]').value,
   bind: dlg => { dlg.querySelector('[data-new-client]').onclick = () => clientModal(null, row => { dlg.querySelector('[name=client_id]').innerHTML = clientOpts(row.id); toast('Cliente salvato in anagrafica'); }); } });
 const projFields = () => [
-  { k: 'code', l: 'Codice' }, { k: 'name', l: 'Nome progetto', req: true },
+  { k: 'code', l: 'Codice' }, { k: 'name', l: 'Nome progetto', req: true }, { k: 'kind', l: 'Tipologia (scegli o scrivine una nuova)', list: kinds, full: true },
   clientField(),
   { k: 'status', l: 'Stato', t: 'select', o: v => opts(PSTAT, v || 'preventivo') }, { k: 'manager', l: 'Responsabile', list: people },
   { k: 'start_date', l: 'Inizio', t: 'date' }, { k: 'end_date', l: 'Fine prevista', t: 'date' },
@@ -217,17 +219,18 @@ const editProject = p => formModal(p ? 'Modifica progetto' : 'Nuovo progetto', p
 
 function vProjects(id) {
   if (id) return vProject(Number(id));
-  const f = vProjects.f || (vProjects.f = { q: '', st: 'attivi' });
+  const f = vProjects.f || (vProjects.f = { q: '', st: 'attivi', kind: '' });
   const rows = DB.projects.filter(p => (f.st === 'tutti' || (f.st === 'attivi' ? ['preventivo', 'in_corso', 'sospeso'].includes(p.status) : p.status === f.st)) &&
-    (!f.q || (projLabel(p) + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
+    (!f.kind || (p.kind || '') === f.kind) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
   $('view').innerHTML = `<div class="bar"><h1>Progetti</h1><input id="fq" placeholder="Cerca…" value="${esc(f.q)}">
-    <select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
+    <select id="fk"><option value="">Tutte le tipologie</option>${arrOpts(kinds().map(k => [k, k]), f.kind)}</select><select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
     <button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
   ${rows.length ? `<table class="list"><thead><tr><th>Progetto</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
-  ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
+  ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.kind, p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
   <td class="nowrap ${late(p.end_date, p.status) ? 'late' : ''}">${fdate(p.end_date)}</td><td style="width:110px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total}</div></td><td class="nowrap">${hrs(m.hours)}</td>
   <td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r econ-only">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
   $('fst').value = f.st;
+  $('fk').onchange = e => { f.kind = e.target.value; rerender(); };
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
   $('fst').onchange = e => { f.st = e.target.value; rerender(); };
 }
@@ -238,7 +241,7 @@ function vProject(id) {
   const m = metrics(p), cl = by('clients', p.client_id);
   const tabs = { attivita: `Attività (${m.total})`, ore: `Ore (${DB.time_entries.filter(t => t.project_id === id).length})`, costi: `Costi (${DB.costs.filter(c => c.project_id === id).length})`, proforma: `Proforma (${m.pfs.length})`, info: 'Dettagli' };
   $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a>${p.status === 'preventivo' ? `<button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button>` : ''}<button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
-  <div class="mut" style="margin:-6px 0 12px">${esc(p.code || '')} ${cl ? '· ' + esc(cl.name) : ''} ${p.manager ? '· Resp. ' + esc(p.manager) : ''} ${p.start_date || p.end_date ? '· ' + fdate(p.start_date) + ' → ' + fdate(p.end_date) : ''}</div>
+  <div class="mut" style="margin:-6px 0 12px">${esc(p.code || '')} ${p.kind ? '· ' + esc(p.kind) : ''} ${cl ? '· ' + esc(cl.name) : ''} ${p.manager ? '· Resp. ' + esc(p.manager) : ''} ${p.start_date || p.end_date ? '· ' + fdate(p.start_date) + ' → ' + fdate(p.end_date) : ''}</div>
   ${p.status === 'preventivo' ? `<div class="waitbox"><div><b>Progetto in attesa di conferma.</b> Ore e costi non sono ancora attivi: puoi preparare le attività e le proforma, poi avvialo quando è confermato.</div><button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button></div>` : ''}
   <div class="grid g4">
     <div class="card kpi"><div class="l">Avanzamento</div><div class="v">${pct(m.done, m.total)}%</div><div class="s">${m.done}/${m.total} attività</div></div>
@@ -657,7 +660,7 @@ const actions = {
   newUser: () => editUser(), editUser: el => editUser(USERS.find(u => u.id === Number(el.dataset.id))),
   logout: async () => { await api('logout', {}); location.hash = ''; showLogin(); },
   newProject: () => editProject(), editProject: el => editProject(by('projects', el.dataset.id)),
-  exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
+  exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Tipologia', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, p.kind, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
   newTask: el => editTask(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTask: el => editTask(by('tasks', el.dataset.id)),
   newTime: el => editTime(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTime: el => editTime(by('time_entries', el.dataset.id)),
   exportTime: () => csv('ore.csv', [['Data', 'Progetto', 'Persona', 'Attività', 'Ore', 'Note', 'Costo orario', 'Costo'], ...(vTime.rows || []).sort((a, b) => cmpStr(a.date, b.date)).map(t => [t.date, by('projects', t.project_id)?.name, t.person, by('tasks', t.task_id)?.title, String(t.hours).replace('.', ','), t.note, t.cost_rate != null ? String(t.cost_rate).replace('.', ',') : '', String(r2(entryCost(t))).replace('.', ',')])]),
