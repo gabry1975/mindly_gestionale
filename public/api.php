@@ -23,7 +23,7 @@ $in = $isPost ? (json_decode((string)file_get_contents('php://input'), true) ?: 
 // ---------- schema ----------
 $T = [
     'clients'      => ['cols' => ['name', 'piva', 'cf', 'address', 'civ', 'cap', 'city', 'prov', 'country', 'sdi', 'pec', 'email', 'phone', 'notes'], 'req' => ['name'], 'num' => []],
-    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'hourly_rate', 'cost_rate', 'manager', 'notes'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'hourly_rate', 'cost_rate']],
+    'projects'     => ['cols' => ['code', 'name', 'client_id', 'status', 'start_date', 'end_date', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate', 'manager', 'team', 'notes'], 'req' => ['name'], 'num' => ['client_id', 'budget', 'vat_rate', 'hourly_rate', 'cost_rate']],
     'tasks'        => ['cols' => ['project_id', 'title', 'status', 'priority', 'assignee', 'due_date', 'est_hours', 'notes'], 'req' => ['project_id', 'title'], 'num' => ['project_id', 'est_hours']],
     'time_entries' => ['cols' => ['project_id', 'task_id', 'date', 'person', 'hours', 'note'], 'req' => ['project_id', 'date', 'hours'], 'num' => ['project_id', 'task_id', 'hours']],
     'costs'        => ['cols' => ['project_id', 'date', 'description', 'supplier', 'amount'], 'req' => ['project_id', 'date', 'amount'], 'num' => ['project_id', 'amount']],
@@ -62,9 +62,16 @@ $pdo->exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREME
     role TEXT NOT NULL DEFAULT 'collab', password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT, updated_at TEXT)");
 function addCol(PDO $pdo, string $t, string $c, string $ty): void { foreach ($pdo->query("PRAGMA table_info($t)") as $r) if ($r['name'] === $c) return; $pdo->exec("ALTER TABLE $t ADD COLUMN $c $ty"); }
 addCol($pdo, 'users', 'cost_rate', 'REAL');          // costo orario interno della persona (€/h)
+addCol($pdo, 'projects', 'vat_rate', 'REAL');         // IVA % applicata al totale esposto al cliente (default 22)
+addCol($pdo, 'projects', 'team', 'TEXT');             // persone assegnate con ore ipotizzate: [{person, hours}]
 addCol($pdo, 'users', 'email', 'TEXT');
 addCol($pdo, 'users', 'must_change', 'INTEGER DEFAULT 0');   // 1 = deve scegliere una nuova password al prossimo accesso
 addCol($pdo, 'time_entries', 'cost_rate', 'REAL');   // tariffa applicata a quella registrazione (fotografata al momento dell'inserimento)
+// un progetto "in attesa di conferma" (stato preventivo) non accetta ancora ore né costi: va prima avviato
+function assertProjectStarted(PDO $pdo, $pid): void {
+    $st = $pdo->prepare('SELECT status FROM projects WHERE id = ?'); $st->execute([(int)$pid]);
+    if ($st->fetchColumn() === 'preventivo') out(['error' => 'Il progetto è in attesa di conferma: avvialo prima di registrare ore o costi'], 409);
+}
 function rateFor(PDO $pdo, ?string $name): ?float {
     if ($name === null || trim($name) === '') return null;
     $st = $pdo->prepare('SELECT cost_rate FROM users WHERE lower(name) = lower(?) AND cost_rate IS NOT NULL'); $st->execute([trim($name)]); $v = $st->fetchColumn();
@@ -180,7 +187,11 @@ function cleanRec(array $spec, array $rec): array {
             $v = (float)str_replace(',', '.', (string)$v);
             if (substr($c, -3) === '_id') $v = (int)$v;
         }
-        if ($c === 'doc' && is_array($v)) $v = json_encode($v, JSON_UNESCAPED_UNICODE);
+        if ($c === 'team' && is_array($v)) {   // team: solo righe valide, ore 0..10000
+            $v = array_values(array_filter(array_map(fn($x) => ['person' => mb_substr(trim((string)($x['person'] ?? '')), 0, 100), 'hours' => round((float)str_replace(',', '.', (string)($x['hours'] ?? 0)), 2)], $v), fn($x) => $x['person'] !== '' && $x['hours'] >= 0 && $x['hours'] <= 10000));
+            $v = json_encode($v, JSON_UNESCAPED_UNICODE);
+        }
+        elseif ($c === 'doc' && is_array($v)) $v = json_encode($v, JSON_UNESCAPED_UNICODE);
         elseif (is_string($v)) $v = mb_substr($v, 0, 5000);
         $o[$c] = $v;
     }
@@ -192,6 +203,7 @@ function fetchRow(PDO $pdo, string $t, int $id): ?array {
 }
 function decodeRow(string $t, array $r): array {
     if ($t === 'proformas' && isset($r['doc'])) $r['doc'] = json_decode((string)$r['doc'], true);
+    if ($t === 'projects' && isset($r['team'])) $r['team'] = json_decode((string)$r['team'], true) ?: [];
     return $r;
 }
 
@@ -202,7 +214,9 @@ switch ($action) {
         foreach (array_keys($T) as $t) $o[$t] = array_map(fn($r) => decodeRow($t, $r), $pdo->query("SELECT * FROM $t ORDER BY id")->fetchAll(PDO::FETCH_ASSOC));
         if ($isCollab) {   // il collaboratore non riceve MAI dati economici (filtrati qui, non solo nascosti nell'interfaccia)
             $o['clients'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name']], $o['clients']);
-            $o['projects'] = array_map(function ($pr) { foreach (['budget', 'hourly_rate', 'cost_rate'] as $k) unset($pr[$k]); return $pr; }, $o['projects']);
+            $o['projects'] = array_map(function ($pr) { foreach (['budget', 'vat_rate', 'hourly_rate', 'cost_rate'] as $k) unset($pr[$k]);
+                if (is_array($pr['team'] ?? null)) $pr['team'] = array_map(fn($x) => ['person' => $x['person']], $pr['team']);   // il collaboratore vede chi è assegnato, non le ore ipotizzate
+                return $pr; }, $o['projects']);
             $o['time_entries'] = array_values(array_filter($o['time_entries'], fn($t) => $t['person'] === $myName));
             $o['costs'] = []; $o['proformas'] = [];
             $o['time_entries'] = array_map(function ($t) { unset($t['cost_rate']); return $t; }, $o['time_entries']);
@@ -236,8 +250,13 @@ switch ($action) {
             if (!$c1 || ($c1['person'] ?? null) !== $personNow || $c1['cost_rate'] === null) $d['cost_rate'] = rateFor($pdo, $personNow);
         }
         $ENUM = ['tasks' => ['status' => ['da_fare', 'in_corso', 'fatto'], 'priority' => ['bassa', 'media', 'alta']], 'projects' => ['status' => ['preventivo', 'in_corso', 'sospeso', 'completato', 'annullato']], 'proformas' => ['status' => ['emessa', 'pagata', 'fatturata']]];
+        if (isset($d['vat_rate']) && ($d['vat_rate'] < 0 || $d['vat_rate'] > 100)) out(['error' => 'IVA non valida'], 400);
         foreach ($ENUM[$t] ?? [] as $k0 => $vals0) if (isset($d[$k0]) && !in_array($d[$k0], $vals0, true)) out(['error' => "Valore non valido: $k0"], 400);
         if ($isCollab && $t === 'tasks' && empty($d['status'])) out(['error' => 'Stato non valido'], 400); $id = (int)($rec['id'] ?? 0); $now = date('c');
+        if (in_array($t, ['time_entries', 'costs'], true) && isset($d['project_id'])) {   // controllo solo su nuovi inserimenti o cambio progetto
+            $before = $id ? fetchRow($pdo, $t, $id) : null;
+            if (!$before || (int)$before['project_id'] !== (int)$d['project_id']) assertProjectStarted($pdo, $d['project_id']);
+        }
         if ($id) {
             $cur = fetchRow($pdo, $t, $id); if (!$cur) out(['error' => 'non trovato'], 404);
             $merged = array_merge($cur, $d);
@@ -271,6 +290,7 @@ switch ($action) {
         $pid = (int)($in['project_id'] ?? 0); $tid = ($in['task_id'] ?? '') === '' ? null : (int)$in['task_id']; $note = mb_substr(trim((string)($in['note'] ?? '')), 0, 500);
         $person = $isCollab ? $myName : trim((string)($in['person'] ?? '')); $days = $in['days'] ?? [];
         if (!$pid || !is_array($days) || !$days) out(['error' => 'Seleziona almeno un giorno'], 400);
+        assertProjectStarted($pdo, $pid);
         if (count($days) > 400) out(['error' => 'Troppi giorni in un solo inserimento'], 400);
         $now = date('c'); $made = []; $rate = rateFor($pdo, $person);
         $pdo->beginTransaction();

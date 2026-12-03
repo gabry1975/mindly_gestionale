@@ -116,3 +116,9 @@ body:not(.collab) .collab-only { display:none !important; }
 .bk-prev { max-height:180px; overflow-y:auto; margin-top:8px; display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:4px 12px; }
 .bk-prev > div { display:flex; align-items:center; gap:6px; font-size:13px; } .bk-prev span { flex:1; white-space:nowrap; }
 .bk-prev input { width:70px; padding:3px 5px; } .bk-prev .del { border:0; background:none; color:#a00; cursor:pointer; font-size:16px; }
+
+.waitbox { display:flex; align-items:center; justify-content:space-between; gap:16px; background:#fff6d6; border:1px solid #e3cf74; border-radius:8px; padding:12px 16px; margin-bottom:14px; }
+
+.teamrow { display:flex; align-items:center; gap:8px; margin-bottom:6px; } .teamrow input[data-tp] { flex:3; } .teamrow input[data-th] { flex:1; min-width:70px; }
+.teamrow .del { border:0; background:none; color:#a00; cursor:pointer; font-size:18px; }
+.plan-sum { background:#f6f8e8; border:1px solid #d9e2a0; border-radius:6px; padding:8px 12px; margin-top:10px; font-size:13px; line-height:1.7; }
