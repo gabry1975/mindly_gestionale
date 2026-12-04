@@ -123,3 +123,5 @@ body:not(.collab) .collab-only { display:none !important; }
 .teamrow .del { border:0; background:none; color:#a00; cursor:pointer; font-size:18px; }
 .plan-sum { background:#f6f8e8; border:1px solid #d9e2a0; border-radius:6px; padding:8px 12px; margin-top:10px; font-size:13px; line-height:1.7; }
 .teamrow input[data-ed] { flex:3; min-width:200px; } .teamrow input[data-ea] { flex:1; min-width:90px; max-width:140px; }
+.b-rifiutata { background:#f3d4d0; color:#8a2a1e; text-decoration:line-through; }
+table.list tr.pf-rej td, table.list tr.pf-rej:hover td { background:#ECECEC; color:#6b6b6b; }

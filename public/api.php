@@ -266,7 +266,7 @@ switch ($action) {
             $personNow = array_key_exists('person', $d) ? $d['person'] : ($c1['person'] ?? null);
             if (!$c1 || ($c1['person'] ?? null) !== $personNow || $c1['cost_rate'] === null) $d['cost_rate'] = rateFor($pdo, $personNow);
         }
-        $ENUM = ['tasks' => ['status' => ['da_fare', 'in_corso', 'fatto'], 'priority' => ['bassa', 'media', 'alta']], 'projects' => ['status' => ['preventivo', 'in_corso', 'sospeso', 'completato', 'annullato']], 'proformas' => ['status' => ['emessa', 'pagata', 'fatturata']]];
+        $ENUM = ['tasks' => ['status' => ['da_fare', 'in_corso', 'fatto'], 'priority' => ['bassa', 'media', 'alta']], 'projects' => ['status' => ['preventivo', 'in_corso', 'sospeso', 'completato', 'annullato']], 'proformas' => ['status' => ['emessa', 'pagata', 'fatturata', 'rifiutata']]];
         if (isset($d['vat_rate']) && ($d['vat_rate'] < 0 || $d['vat_rate'] > 100)) out(['error' => 'IVA non valida'], 400);
         foreach ($ENUM[$t] ?? [] as $k0 => $vals0) if (isset($d[$k0]) && !in_array($d[$k0], $vals0, true)) out(['error' => "Valore non valido: $k0"], 400);
         if ($isCollab && $t === 'tasks' && empty($d['status'])) out(['error' => 'Stato non valido'], 400); $id = (int)($rec['id'] ?? 0); $now = date('c');

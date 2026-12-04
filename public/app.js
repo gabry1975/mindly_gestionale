@@ -31,7 +31,7 @@ const sum = (arr, f) => arr.reduce((a, x) => a + num(f(x)), 0);
 const PSTAT = { preventivo: 'In attesa', in_corso: 'Avviato', sospeso: 'Sospeso', completato: 'Completato', annullato: 'Annullato' };
 const TSTAT = { da_fare: 'Da fare', in_corso: 'In corso', fatto: 'Fatto' };
 const PRIO = { bassa: 'Bassa', media: 'Media', alta: 'Alta' };
-const FSTAT = { emessa: 'Da pagare', pagata: 'Pagata', fatturata: 'Fatturata' };
+const FSTAT = { emessa: 'Da pagare', fatturata: 'Fatturata', pagata: 'Pagata', rifiutata: 'Non accettata' };
 const badge = (map, k) => `<span class="badge b-${esc(k)}">${esc(map[k] || k || '')}</span>`;
 const opts = (map, sel) => Object.entries(map).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
 const arrOpts = (arr, sel, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : '') + arr.map(([k, v]) => `<option value="${esc(k)}" ${String(k) === String(sel ?? '') ? 'selected' : ''}>${esc(v)}</option>`).join('');
@@ -112,7 +112,7 @@ function metrics(p) {
   const hoursCost = sum(times, t => entryCost(t));
   // costi esterni previsti: contano nel margine finché le spese reali registrate non li superano (così non si contano due volte)
   const extPlanned = sum(Array.isArray(p.ext_costs) ? p.ext_costs : [], x => x.amount), workValue = hours * num(p.hourly_rate), internal = hoursCost + Math.max(expenses, extPlanned);
-  const invoiced = sum(pfs, f => f.imponibile), collected = sum(pfs.filter(f => f.status === 'pagata'), f => f.imponibile);
+  const invoiced = sum(pfs.filter(f => f.status !== 'rifiutata'), f => f.imponibile), collected = sum(pfs.filter(f => f.status === 'pagata'), f => f.imponibile);
   const done = tasks.filter(t => t.status === 'fatto').length;
   const consumed = num(p.budget) ? (workValue + expenses) / num(p.budget) : null;
   return { tasks, hours, hoursCost, expenses, extPlanned, workValue, internal, invoiced, collected, done, total: tasks.length, consumed, margin: invoiced - internal, pfs };
@@ -144,7 +144,7 @@ function vDashboard() {
   const open = DB.tasks.filter(t => t.status !== 'fatto');
   const overdue = open.filter(t => late(t.due_date, t.status));
   const mHours = sum(DB.time_entries.filter(t => t.date.startsWith(month)), t => t.hours);
-  const toCollect = DB.proformas.filter(f => f.status !== 'pagata');
+  const toCollect = DB.proformas.filter(f => f.status !== 'pagata' && f.status !== 'rifiutata');
   const paid = DB.proformas.filter(f => f.status === 'pagata'), yr = t0.slice(0, 4);
   const paidYear = paid.filter(f => (f.status_date || f.date || '').startsWith(yr));
   const soon = open.filter(t => t.due_date && t.due_date <= addDays(t0, 14)).sort((a, b) => cmpStr(a.due_date, b.due_date)).slice(0, 10);
@@ -256,19 +256,34 @@ const editProject = p => formModal(p ? 'Modifica progetto' : 'Nuovo progetto', p
     const row = await save('projects', { ...o, id: p?.id }); if (!p) location.hash = '#/progetti/' + row.id; else rerender(); },
   p && (async () => { await del('projects', p.id); location.hash = '#/progetti'; }));
 
-const catRows = rows => { const g = {}; rows.forEach(p => { const k = p.kind || 'Senza categoria', m = metrics(p), o = g[k] || (g[k] = { k, n: 0, budget: 0, inv: 0, col: 0 }); o.n++; o.budget += num(p.budget); o.inv += m.invoiced; o.col += m.collected; }); return Object.values(g).sort((a, b) => b.inv - a.inv || cmpStr(a.k, b.k)); };
-const catSummary = rows => { const c = catRows(rows); return `<div class="card econ-only" style="margin-bottom:14px"><div class="bar" style="margin:0 0 8px"><h2 style="margin:0">Fatturato per categoria</h2><span class="mut">(sui progetti qui sotto, secondo i filtri attivi)</span><span class="sp"></span><button class="btn light sm" data-act="exportCats">Esporta CSV</button></div>
-  <table class="list"><thead><tr><th>Categoria</th><th class="r">Progetti</th><th class="r">Esposto (senza IVA)</th><th class="r">Fatturato</th><th class="r">Incassato</th></tr></thead><tbody>${c.map(o => `<tr><td>${esc(o.k)}</td><td class="r">${o.n}</td><td class="r">${eur0(o.budget)}</td><td class="r">${eur0(o.inv)}</td><td class="r">${eur0(o.col)}</td></tr>`).join('')}
-  <tr><td><b>Totale</b></td><td class="r"><b>${sum(c, o => o.n)}</b></td><td class="r"><b>${eur0(sum(c, o => o.budget))}</b></td><td class="r"><b>${eur0(sum(c, o => o.inv))}</b></td><td class="r"><b>${eur0(sum(c, o => o.col))}</b></td></tr></tbody></table></div>`; };
+const catRows = (rows, empties) => { const g = {}; (empties ? kinds() : []).forEach(k => { g[k] = { k, n: 0, inv: 0, col: 0, nAll: 0, budgetAll: 0 }; }); rows.forEach(p => { const k = p.kind || 'Senza categoria', m = metrics(p), started = p.status !== 'preventivo', o = g[k] || (g[k] = { k, n: 0, inv: 0, col: 0, nAll: 0, budgetAll: 0 });
+  o.nAll++; o.budgetAll += num(p.budget); if (started) { o.n++; o.inv += m.invoiced; o.col += m.collected; } }); return Object.values(g).sort((a, b) => b.inv - a.inv || b.budgetAll - a.budgetAll || cmpStr(a.k, b.k)); };
+const catSummary = (rows, empties) => { const c = catRows(rows, empties), T = f => sum(c, f); return `<div class="card econ-only" style="margin-bottom:14px"><div class="bar" style="margin:0 0 8px"><h2 style="margin:0">Fatturato per categoria</h2><span class="mut">(sui progetti qui sotto, secondo i filtri attivi)</span><span class="sp"></span><button class="btn light sm" data-act="exportCats">Esporta CSV</button></div>
+  <table class="list"><thead><tr><th>Categoria</th><th class="r">Progetti avviati</th><th class="r">Fatturato (avviati)</th><th class="r">Incassato (avviati)</th><th class="r" style="background:#f4f4f4">Progetti ideale (anche in attesa)</th><th class="r" style="background:#f4f4f4">Esposto ideale (senza IVA)</th></tr></thead><tbody>${c.map(o => `<tr><td>${esc(o.k)}</td><td class="r">${o.n}</td><td class="r">${eur0(o.inv)}</td><td class="r">${eur0(o.col)}</td><td class="r" style="background:#f9f9f9">${o.nAll}</td><td class="r" style="background:#f9f9f9">${eur0(o.budgetAll)}</td></tr>`).join('')}
+  <tr><td><b>Totale</b></td><td class="r"><b>${T(o => o.n)}</b></td><td class="r"><b>${eur0(T(o => o.inv))}</b></td><td class="r"><b>${eur0(T(o => o.col))}</b></td><td class="r" style="background:#f9f9f9"><b>${T(o => o.nAll)}</b></td><td class="r" style="background:#f9f9f9"><b>${eur0(T(o => o.budgetAll))}</b></td></tr></tbody></table>
+  <div class="mut" style="margin-top:6px">Fatturato e incassato contano solo i progetti avviati; le colonne “ideale” comprendono tutti i progetti, anche quelli in attesa di conferma.</div></div>`; };
+// duplica un progetto (es. lavori che si ripetono ogni mese): si apre il modulo già compilato, si cambiano poche cose e si salva come nuovo progetto
+function dupProject(p) {
+  const nTasks = DB.tasks.filter(t => t.project_id === p.id).length;
+  const vals = { ...p, name: p.name + ' (copia)', code: '', start_date: '', end_date: '', status: ['completato', 'annullato', 'sospeso'].includes(p.status) ? 'in_corso' : p.status, vat_rate: p.vat_rate ?? 22, copyTasks: nTasks > 0 };
+  const copyField = { k: 'copyTasks', t: 'custom', full: true, html: v => `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" name="copyTasks_cb" ${v ? 'checked' : ''} style="width:auto"> Copia anche le attività (${nTasks}) — ripartono come “Da fare”, senza scadenza</label>`, get: dlg => dlg.querySelector('[name=copyTasks_cb]').checked };
+  const fields = projFields(); fields.splice(fields.findIndex(f => f.k === 'notes'), 0, copyField);
+  formModal('Duplica progetto — ' + p.name, fields, vals, async o => {
+    const copy = o.copyTasks; delete o.copyTasks; delete o.copyTasks_cb;
+    const row = await save('projects', { ...o, id: undefined });
+    if (copy) for (const t of DB.tasks.filter(x => x.project_id === p.id)) await save('tasks', { project_id: row.id, title: t.title, priority: t.priority, assignee: t.assignee, est_hours: t.est_hours, notes: t.notes, status: 'da_fare' });
+    toast('Progetto duplicato'); location.hash = '#/progetti/' + row.id;
+  });
+}
 function vProjects(id) {
   if (id) return vProject(Number(id));
-  const f = vProjects.f || (vProjects.f = { q: '', st: 'attivi', kind: '' });
+  const f = vProjects.f || (vProjects.f = { q: '', st: 'tutti', kind: '' });
   const rows = DB.projects.filter(p => (f.st === 'tutti' || (f.st === 'attivi' ? ['preventivo', 'in_corso', 'sospeso'].includes(p.status) : p.status === f.st)) &&
     (!f.kind || (f.kind === '__none' ? !p.kind : (p.kind || '') === f.kind)) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
   $('view').innerHTML = `<div class="bar"><h1>Progetti</h1><input id="fq" placeholder="Cerca…" value="${esc(f.q)}">
     <select id="fk"><option value="">Tutte le categorie</option>${arrOpts([...kinds().map(k => [k, k]), ['__none', 'Senza categoria']], f.kind)}</select><select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
     <button class="btn econ-only" data-act="manageCats">Categorie</button><button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
-  ${rows.length ? `${catSummary(rows)}<table class="list"><thead><tr><th>Progetto</th><th>Categoria</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
+  ${rows.length ? `${catSummary(rows, !f.kind)}<table class="list"><thead><tr><th>Progetto</th><th>Categoria</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
   ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(p.kind || '')}</td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
   <td class="nowrap ${late(p.end_date, p.status) ? 'late' : ''}">${fdate(p.end_date)}</td><td style="width:110px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total}</div></td><td class="nowrap">${hrs(m.hours)}</td>
   <td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r econ-only">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
@@ -285,7 +300,7 @@ function vProject(id) {
   if (!p) { $('view').innerHTML = '<div class="empty">Progetto non trovato</div>'; return; }
   const m = metrics(p), cl = by('clients', p.client_id);
   const tabs = { attivita: `Attività (${m.total})`, ore: `Ore (${DB.time_entries.filter(t => t.project_id === id).length})`, costi: `Costi (${DB.costs.filter(c => c.project_id === id).length})`, proforma: `Proforma (${m.pfs.length})`, info: 'Dettagli' };
-  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a>${p.status === 'preventivo' ? `<button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button>` : ''}<button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
+  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a>${p.status === 'preventivo' ? `<button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button>` : ''}<button class="btn econ-only" data-act="dupProject" data-id="${id}">Duplica</button><button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
   <div class="mut" style="margin:-6px 0 12px">${esc(p.code || '')} ${p.kind ? '· ' + esc(p.kind) : ''} ${cl ? '· ' + esc(cl.name) : ''} ${p.manager ? '· Resp. ' + esc(p.manager) : ''} ${p.start_date || p.end_date ? '· ' + fdate(p.start_date) + ' → ' + fdate(p.end_date) : ''}</div>
   ${p.status === 'preventivo' ? `<div class="waitbox"><div><b>Progetto in attesa di conferma.</b> Ore e costi non sono ancora attivi: puoi preparare le attività e le proforma, poi avvialo quando è confermato.</div><button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button></div>` : ''}
   <div class="grid g4">
@@ -424,27 +439,29 @@ function vClients() {
 function pfTable(rows, pid) {
   rows = [...rows].sort((a, b) => cmpStr(b.date + b.number, a.date + a.number));
   return `<div class="bar">${pid ? `<a class="btn primary" style="text-decoration:none" href="#/proforma/new?project=${pid}">+ Nuova proforma</a>` : ''}</div>` + (rows.length ? `<table class="list"><thead><tr><th>Numero</th><th>Data</th><th>Cliente</th>${pid ? '' : '<th>Progetto</th>'}<th>Scadenza</th><th>Stato</th><th class="r">Imponibile</th><th class="r">Totale</th></tr></thead><tbody>
-  ${rows.map(f => `<tr class="click" data-go="#/proforma/${f.id}"><td><b>${esc(f.number)}</b></td><td>${fdate(f.date)}</td><td>${esc(by('clients', f.client_id)?.name || f.doc?.c_nome || '')}</td>${pid ? '' : `<td>${esc(by('projects', f.project_id)?.name || '')}</td>`}
+  ${rows.map(f => `<tr class="click${f.status === 'rifiutata' ? ' pf-rej' : ''}" data-go="#/proforma/${f.id}"><td><b>${esc(f.number)}</b></td><td>${fdate(f.date)}</td><td>${esc(by('clients', f.client_id)?.name || f.doc?.c_nome || '')}</td>${pid ? '' : `<td>${esc(by('projects', f.project_id)?.name || '')}</td>`}
   <td class="nowrap ${f.status === 'emessa' && late(f.due_date, 'x') ? 'late' : ''}">${fdate(f.due_date)}</td><td><select data-pfstatus="${f.id}" onclick="event.stopPropagation()">${opts(FSTAT, f.status || 'emessa')}</select>${f.status_date ? `<div class="mut">${fdate(f.status_date)}</div>` : ''}</td><td class="r">${eur(f.imponibile)}</td><td class="r">${eur(f.totale)}</td></tr>`).join('')}</tbody>
   <tfoot><tr><td colspan="${pid ? 5 : 6}">Totale</td><td class="r">${eur(sum(rows, f => f.imponibile))}</td><td class="r">${eur(sum(rows, f => f.totale))}</td></tr></tfoot></table>` : '<div class="empty">Nessuna proforma</div>');
 }
 function vProformas(id) {
   if (id) return vPfEditor(id);
-  const f = vProformas.f || (vProformas.f = { q: '', y: '', st: '' });
-  const years = [...new Set(DB.proformas.map(x => (x.date || '').slice(0, 4)).filter(Boolean))].sort().reverse();
+  const f = vProformas.f || (vProformas.f = { q: '', y: today().slice(0, 4), st: '' });
+  const years = [...new Set([today().slice(0, 4), ...DB.proformas.map(x => (x.date || '').slice(0, 4)).filter(Boolean)])].sort().reverse();
   const rows = DB.proformas.filter(x => (!f.q || (x.number + ' ' + (x.doc?.c_nome || '')).toLowerCase().includes(f.q.toLowerCase())) && (!f.y || (x.date || '').startsWith(f.y)) && (!f.st || (x.status || 'emessa') === f.st));
   const tot = fn => sum(rows.filter(fn), x => x.totale);
   vProformas.rows = rows;
   $('view').innerHTML = `<div class="bar"><h1>Fatture proforma</h1><input id="fq" placeholder="Cerca numero o cliente…" value="${esc(f.q)}">
-    <select id="fy"><option value="">Tutti gli anni</option>${years.map(y => `<option ${y === f.y ? 'selected' : ''}>${y}</option>`).join('')}</select>
     <select id="fs"><option value="">Tutti gli stati</option>${opts(FSTAT, f.st)}</select>
     <button class="btn" data-act="exportPf">Esporta CSV</button><a class="btn primary" style="text-decoration:none" href="#/proforma/new">+ Nuova proforma</a></div>
+    <div class="tabs" style="margin-top:0">${years.map(y => `<a data-year="${y}" class="${y === f.y ? 'on' : ''}">${y} <span class="mut">(${DB.proformas.filter(x => (x.date || '').startsWith(y)).length})</span></a>`).join('')}<a data-year="" class="${f.y === '' ? 'on' : ''}">Tutti gli anni</a></div>
     <div class="grid g4" style="margin-bottom:12px"><div class="card kpi"><div class="l">Proforma</div><div class="v">${rows.length}</div></div>
-    <div class="card kpi"><div class="l">Totale</div><div class="v">${eur0(tot(() => true))}</div></div>
+    <div class="card kpi"><div class="l">Totale ideale</div><div class="v">${eur0(tot(() => true))}</div><div class="s">tutte le proforma, anche non accettate</div></div>
+    <div class="card kpi"><div class="l">Totale emesso</div><div class="v">${eur0(tot(x => x.status === 'fatturata'))}</div><div class="s">solo quelle in stato Fatturata</div></div>
     <div class="card kpi"><div class="l">Incassati (pagate)</div><div class="v">${eur0(tot(x => x.status === 'pagata'))}</div></div>
-    <div class="card kpi"><div class="l">Da incassare</div><div class="v">${eur0(tot(x => x.status !== 'pagata'))}</div></div></div>` + pfTable(rows);
+    <div class="card kpi"><div class="l">Da incassare</div><div class="v">${eur0(tot(x => x.status !== 'pagata' && x.status !== 'rifiutata'))}</div></div>
+    <div class="card kpi"><div class="l">Non accettate</div><div class="v">${eur0(tot(x => x.status === 'rifiutata'))}</div><div class="s">${rows.filter(x => x.status === 'rifiutata').length} proforma</div></div></div>` + pfTable(rows);
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
-  $('fy').onchange = e => { f.y = e.target.value; rerender(); }; $('fs').onchange = e => { f.st = e.target.value; rerender(); };
+  document.querySelectorAll('[data-year]').forEach(a => a.onclick = () => { f.y = a.dataset.year; rerender(); }); $('fs').onchange = e => { f.st = e.target.value; rerender(); };
 }
 
 // ---------- Proforma: editor ----------
@@ -707,7 +724,8 @@ const actions = {
   bulkTime: el => bulkHoursModal(el.dataset.pid ? Number(el.dataset.pid) : undefined), changePw: () => changePw(),
   newUser: () => editUser(), editUser: el => editUser(USERS.find(u => u.id === Number(el.dataset.id))),
   logout: async () => { await api('logout', {}); location.hash = ''; showLogin(); },
-  manageCats: () => manageCats(), exportCats: () => csv('fatturato-per-categoria.csv', [['Categoria', 'Progetti', 'Esposto (senza IVA)', 'Fatturato', 'Incassato'], ...catRows(vProjects.rows || []).map(o => [o.k, o.n, r2(o.budget), r2(o.inv), r2(o.col)])]),
+  manageCats: () => manageCats(), exportCats: () => csv('fatturato-per-categoria.csv', [['Categoria', 'Progetti avviati', 'Fatturato (avviati)', 'Incassato (avviati)', 'Progetti ideale (anche in attesa)', 'Esposto ideale (senza IVA)'], ...catRows(vProjects.rows || [], !vProjects.f?.kind).map(o => [o.k, o.n, r2(o.inv), r2(o.col), o.nAll, r2(o.budgetAll)])]),
+  dupProject: el => dupProject(by('projects', el.dataset.id)),
   newProject: () => editProject(), editProject: el => editProject(by('projects', el.dataset.id)),
   exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Categoria', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, p.kind, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
   newTask: el => editTask(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTask: el => editTask(by('tasks', el.dataset.id)),
