@@ -264,12 +264,22 @@ const catSummary = (rows, empties) => { const c = catRows(rows, empties), T = f 
   <tr><td><b>Totale</b></td><td class="r"><b>${T(o => o.n)}</b></td><td class="r"><b>${eur0(T(o => o.inv))}</b></td><td class="r"><b>${eur0(T(o => o.col))}</b></td><td class="r"><b>${eur0(T(o => o.mg))}</b></td><td class="r"><b>${mgPct({ inv: T(o => o.inv), mg: T(o => o.mg) })}</b></td><td class="r" style="background:#f9f9f9"><b>${T(o => o.nAll)}</b></td><td class="r" style="background:#f9f9f9"><b>${eur0(T(o => o.budgetAll))}</b></td></tr></tbody></table>
   <div class="mut" style="margin-top:6px">Fatturato e incassato contano solo i progetti avviati; le colonne “ideale” comprendono tutti i progetti, anche quelli in attesa di conferma.</div></div>`; };
 // duplica un progetto (es. lavori che si ripetono ogni mese): si apre il modulo già compilato, si cambiano poche cose e si salva come nuovo progetto
-function dupProject(p) {
+const addYear = d => d ? String(Number(d.slice(0, 4)) + 1) + d.slice(4) : '';
+// estende un progetto all'anno successivo: sposta la fine prevista (e lo riporta "In corso" se era chiuso)
+function extendProject(p) {
+  const ny = String(Number(String(p.end_date || p.start_date || today()).slice(0, 4)) + 1), def = p.end_date ? addYear(p.end_date) : ny + '-12-31';
+  formModal('Estendi progetto — ' + p.name, [{ k: 'end_date', l: 'Nuova fine prevista', t: 'date', req: true }], { end_date: def }, async o => {
+    const reopen = ['completato', 'sospeso'].includes(p.status);
+    await save('projects', { ...p, end_date: o.end_date, status: reopen ? 'in_corso' : p.status });
+    toast('Progetto esteso al ' + fdate(o.end_date)); rerender();
+  });
+}
+function dupProject(p, nextYear) {
   const nTasks = DB.tasks.filter(t => t.project_id === p.id).length;
-  const vals = { ...p, name: p.name + ' (copia)', code: '', start_date: '', end_date: '', status: ['completato', 'annullato', 'sospeso'].includes(p.status) ? 'in_corso' : p.status, vat_rate: p.vat_rate ?? 22, copyTasks: nTasks > 0 };
+  const vals = { ...p, name: nextYear ? p.name : p.name + ' (copia)', code: '', start_date: nextYear ? addYear(p.start_date) : '', end_date: nextYear ? addYear(p.end_date) : '', status: ['completato', 'annullato', 'sospeso'].includes(p.status) ? 'in_corso' : p.status, vat_rate: p.vat_rate ?? 22, copyTasks: nTasks > 0 };
   const copyField = { k: 'copyTasks', t: 'custom', full: true, html: v => `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" name="copyTasks_cb" ${v ? 'checked' : ''} style="width:auto"> Copia anche le attività (${nTasks}) — ripartono come “Da fare”, senza scadenza</label>`, get: dlg => dlg.querySelector('[name=copyTasks_cb]').checked };
   const fields = projFields(); fields.splice(fields.findIndex(f => f.k === 'notes'), 0, copyField);
-  formModal('Duplica progetto — ' + p.name, fields, vals, async o => {
+  formModal((nextYear ? 'Replica nell’anno successivo — ' : 'Duplica progetto — ') + p.name, fields, vals, async o => {
     const copy = o.copyTasks; delete o.copyTasks; delete o.copyTasks_cb;
     const row = await save('projects', { ...o, id: undefined });
     if (copy) for (const t of DB.tasks.filter(x => x.project_id === p.id)) await save('tasks', { project_id: row.id, title: t.title, priority: t.priority, assignee: t.assignee, est_hours: t.est_hours, notes: t.notes, status: 'da_fare' });
@@ -278,13 +288,17 @@ function dupProject(p) {
 }
 function vProjects(id) {
   if (id) return vProject(Number(id));
-  const f = vProjects.f || (vProjects.f = { q: '', st: 'tutti', kind: '' });
-  const rows = DB.projects.filter(p => (f.st === 'tutti' || (f.st === 'attivi' ? ['preventivo', 'in_corso', 'sospeso'].includes(p.status) : p.status === f.st)) &&
-    (!f.kind || (f.kind === '__none' ? !p.kind : (p.kind || '') === f.kind)) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase()))).sort((a, b) => cmpStr(b.created_at, a.created_at));
+  const f = vProjects.f || (vProjects.f = { q: '', st: 'tutti', kind: '', y: '' });
+  const pyear = p => (p.start_date || p.created_at || '').slice(0, 4);   // anno del progetto: inizio, altrimenti creazione
+  const base = DB.projects.filter(p => (f.st === 'tutti' || (f.st === 'attivi' ? ['preventivo', 'in_corso', 'sospeso'].includes(p.status) : p.status === f.st)) &&
+    (!f.kind || (f.kind === '__none' ? !p.kind : (p.kind || '') === f.kind)) && (!f.q || (projLabel(p) + (p.kind || '') + (by('clients', p.client_id)?.name || '')).toLowerCase().includes(f.q.toLowerCase())));
+  const years = [...new Set(base.map(pyear).filter(Boolean))].sort().reverse(); if (f.y && !years.includes(f.y)) f.y = '';
+  const rows = base.filter(p => !f.y || pyear(p) === f.y).sort((a, b) => cmpStr(b.created_at, a.created_at));
   $('view').innerHTML = `<div class="bar"><h1>Progetti</h1><input id="fq" placeholder="Cerca…" value="${esc(f.q)}">
     <select id="fk"><option value="">Tutte le categorie</option>${arrOpts([...kinds().map(k => [k, k]), ['__none', 'Senza categoria']], f.kind)}</select><select id="fst"><option value="attivi">Attivi</option><option value="tutti">Tutti</option>${opts(PSTAT)}</select>
     <button class="btn econ-only" data-act="manageCats">Categorie</button><button class="btn econ-only" data-act="exportProjects">Esporta CSV</button><button class="btn primary econ-only" data-act="newProject">+ Nuovo progetto</button></div>
-  ${rows.length ? `${catSummary(rows, !f.kind)}<table class="list"><thead><tr><th>Progetto</th><th>Categoria</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
+  <div class="tabs" style="margin-top:0">${years.map(y => `<a data-year="${y}" class="${y === f.y ? 'on' : ''}">${y} <span class="mut">(${base.filter(p => pyear(p) === y).length})</span></a>`).join('')}<a data-year="" class="${f.y === '' ? 'on' : ''}">Tutti gli anni</a></div>
+  ${rows.length ? `${catSummary(rows, !f.kind && !f.y)}<table class="list"><thead><tr><th>Progetto</th><th>Categoria</th><th>Cliente</th><th>Stato</th><th>Scadenza</th><th>Attività</th><th>Ore</th><th class="econ-only">Budget consumato</th><th class="r econ-only">Fatturato</th></tr></thead><tbody>
   ${rows.map(p => { const m = metrics(p); return `<tr class="click" data-go="#/progetti/${p.id}"><td><b>${esc(p.name)}</b><div class="mut">${esc([p.code, ...(Array.isArray(p.team) ? p.team.map(t => t.person) : [])].filter(Boolean).join(' · '))}</div></td><td>${esc(p.kind || '')}</td><td>${esc(by('clients', p.client_id)?.name || '')}</td><td>${badge(PSTAT, p.status)}</td>
   <td class="nowrap ${late(p.end_date, p.status) ? 'late' : ''}">${fdate(p.end_date)}</td><td style="width:110px">${bar(pct(m.done, m.total))}<div class="mut">${m.done}/${m.total}</div></td><td class="nowrap">${hrs(m.hours)}</td>
   <td class="econ-only" style="width:120px">${m.consumed === null ? '<span class="mut">—</span>' : bar(Math.round(m.consumed * 100)) + `<div class="mut">${Math.round(m.consumed * 100)}% di ${eur0(p.budget)}</div>`}</td><td class="r econ-only">${eur0(m.invoiced)}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">Nessun progetto. Crea il primo con “Nuovo progetto”.</div>'}`;
@@ -294,6 +308,7 @@ function vProjects(id) {
   $('fk').onchange = e => { f.kind = e.target.value; rerender(); };
   $('fq').oninput = e => { f.q = e.target.value; const pos = e.target.selectionStart; rerender(); const n = $('fq'); n.focus(); n.setSelectionRange(pos, pos); };
   $('fst').onchange = e => { f.st = e.target.value; rerender(); };
+  document.querySelectorAll('[data-year]').forEach(a => a.onclick = () => { f.y = a.dataset.year; rerender(); });
 }
 
 function vProject(id) {
@@ -301,7 +316,7 @@ function vProject(id) {
   if (!p) { $('view').innerHTML = '<div class="empty">Progetto non trovato</div>'; return; }
   const m = metrics(p), cl = by('clients', p.client_id);
   const tabs = { attivita: `Attività (${m.total})`, ore: `Ore (${DB.time_entries.filter(t => t.project_id === id).length})`, costi: `Costi (${DB.costs.filter(c => c.project_id === id).length})`, proforma: `Proforma (${m.pfs.length})`, info: 'Dettagli' };
-  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a>${p.status === 'preventivo' ? `<button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button>` : ''}<button class="btn econ-only" data-act="dupProject" data-id="${id}">Duplica</button><button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
+  $('view').innerHTML = `<div class="bar"><h1>${esc(p.name)} ${badge(PSTAT, p.status)}</h1><a href="#/progetti">← Progetti</a>${p.status === 'preventivo' ? `<button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button>` : ''}<button class="btn econ-only" data-act="dupProject" data-id="${id}">Duplica</button><button class="btn econ-only" data-act="nextYearProject" data-id="${id}" title="Duplica con le date spostate di un anno">Replica anno succ.</button><button class="btn econ-only" data-act="extendProject" data-id="${id}" title="Sposta la fine prevista all'anno successivo">Estendi</button><button class="btn econ-only" data-act="editProject" data-id="${id}">Modifica</button></div>
   <div class="mut" style="margin:-6px 0 12px">${esc(p.code || '')} ${p.kind ? '· ' + esc(p.kind) : ''} ${cl ? '· ' + esc(cl.name) : ''} ${p.manager ? '· Resp. ' + esc(p.manager) : ''} ${p.start_date || p.end_date ? '· ' + fdate(p.start_date) + ' → ' + fdate(p.end_date) : ''}</div>
   ${p.status === 'preventivo' ? `<div class="waitbox"><div><b>Progetto in attesa di conferma.</b> Ore e costi non sono ancora attivi: puoi preparare le attività e le proforma, poi avvialo quando è confermato.</div><button class="btn primary econ-only" data-act="startProject" data-id="${id}">▶ Avvia progetto</button></div>` : ''}
   <div class="grid g4">
@@ -725,8 +740,10 @@ const actions = {
   bulkTime: el => bulkHoursModal(el.dataset.pid ? Number(el.dataset.pid) : undefined), changePw: () => changePw(),
   newUser: () => editUser(), editUser: el => editUser(USERS.find(u => u.id === Number(el.dataset.id))),
   logout: async () => { await api('logout', {}); location.hash = ''; showLogin(); },
-  manageCats: () => manageCats(), exportCats: () => csv('fatturato-per-categoria.csv', [['Categoria', 'Progetti avviati', 'Fatturato (avviati)', 'Incassato (avviati)', 'Margine (avviati)', '% guadagno', 'Progetti ideale (anche in attesa)', 'Esposto ideale (senza IVA)'], ...catRows(vProjects.rows || [], !vProjects.f?.kind).map(o => [o.k, o.n, r2(o.inv), r2(o.col), r2(o.mg), o.inv ? r2(o.mg / o.inv * 100) : '', o.nAll, r2(o.budgetAll)])]),
+  manageCats: () => manageCats(), exportCats: () => csv('fatturato-per-categoria.csv', [['Categoria', 'Progetti avviati', 'Fatturato (avviati)', 'Incassato (avviati)', 'Margine (avviati)', '% guadagno', 'Progetti ideale (anche in attesa)', 'Esposto ideale (senza IVA)'], ...catRows(vProjects.rows || [], !vProjects.f?.kind && !vProjects.f?.y).map(o => [o.k, o.n, r2(o.inv), r2(o.col), r2(o.mg), o.inv ? r2(o.mg / o.inv * 100) : '', o.nAll, r2(o.budgetAll)])]),
   dupProject: el => dupProject(by('projects', el.dataset.id)),
+  nextYearProject: el => dupProject(by('projects', el.dataset.id), true),
+  extendProject: el => extendProject(by('projects', el.dataset.id)),
   newProject: () => editProject(), editProject: el => editProject(by('projects', el.dataset.id)),
   exportProjects: () => csv('progetti.csv', [['Codice', 'Progetto', 'Categoria', 'Cliente', 'Stato', 'Inizio', 'Fine', 'Esposto (senza IVA)', 'Ore', 'Valore ore', 'Spese', 'Fatturato', 'Margine'], ...DB.projects.map(p => { const m = metrics(p); return [p.code, p.name, p.kind, by('clients', p.client_id)?.name, PSTAT[p.status], p.start_date, p.end_date, p.budget, r2(m.hours), r2(m.workValue), r2(m.expenses), r2(m.invoiced), r2(m.margin)]; })]),
   newTask: el => editTask(null, el.dataset.pid ? Number(el.dataset.pid) : undefined), editTask: el => editTask(by('tasks', el.dataset.id)),
