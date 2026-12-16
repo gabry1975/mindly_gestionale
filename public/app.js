@@ -485,10 +485,11 @@ const NATURE = [['N1', 'N1 - Escluse art.15'], ['N2.1', 'N2.1 - Non soggette art
 const PF_IDS = ['number', 'date', 'due_date', 'c_nome', 'c_piva', 'c_cf', 'c_ind', 'c_civ', 'c_cap', 'c_com', 'c_prov', 'c_naz', 'c_sdi', 'c_pec', 'c_email', 'p_mod', 'esig', 'note'];
 let pf = null; // { id, client_id, project_id, doc }
 const newLine = () => ({ desc: '', qty: 1, price: 0, iva: 22, natura: 'N2.2' });
-function nextNumber() {
-  const yy = String(new Date().getFullYear()).slice(2); let max = 0;
-  DB.proformas.forEach(f => { const m = String(f.number).match(/(\d+)\/(\d+)$/); if (m && m[2] === yy) max = Math.max(max, parseInt(m[1], 10)); });
-  return `${S.prefissoNumero} ${max + 1}/${yy}`;
+const pfSerie = n => { const p = S.prefissoNumero; return String(n || '').startsWith(p + ' VE ') ? p + ' VE' : p; };
+function nextNumber(serie = S.prefissoNumero, yy = String(new Date().getFullYear()).slice(2)) {
+  let max = 0;
+  DB.proformas.forEach(f => { const m = String(f.number).match(/^(.+) (\d+)\/(\d+)$/); if (m && m[1] === serie && m[3] === yy) max = Math.max(max, parseInt(m[2], 10)); });
+  return `${serie} ${max + 1}/${yy}`;
 }
 function clientToDoc(c) { return c ? { c_nome: c.name, c_piva: c.piva || '', c_cf: c.cf || '', c_ind: c.address || '', c_civ: c.civ || '', c_cap: c.cap || '', c_com: c.city || '', c_prov: c.prov || '', c_naz: c.country || 'IT', c_sdi: c.sdi || '', c_pec: c.pec || '', c_email: c.email || '' } : {}; }
 function vPfEditor(id) {
@@ -507,7 +508,7 @@ function vPfEditor(id) {
   $('view').innerHTML = `<div class="bar"><h1>${pf.id ? 'Proforma ' + esc(d.number) : 'Nuova proforma'}</h1><a href="#/proforma">← Elenco</a>
     <button class="btn primary" data-act="pfSave">Salva</button><button class="btn" data-act="pfPrint">Stampa / Salva PDF</button><button class="btn" data-act="pfXml">Scarica XML (Aruba)</button><button class="btn light" data-act="pfJson">Salva JSON</button><button class="btn light" data-act="pfLoadJson">Apri JSON</button><input type="file" id="pfFile" accept=".json" hidden>${pf.id ? '<button class="btn danger" data-act="pfDelete">Elimina</button>' : ''}</div>
   <div class="pf"><div class="pf-form">
-    <div class="row"><div><label>Numero</label><input data-f="number" value="${v('number')}"></div><div><label>Data</label><input type="date" data-f="date" value="${v('date')}"></div><div><label>Scadenza</label><input type="date" data-f="due_date" value="${v('due_date')}"></div></div>
+    <div class="row"><div><label>Serie</label><select id="pfSerie">${[S.prefissoNumero, S.prefissoNumero + ' VE'].map(x => `<option${pfSerie(d.number) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div><div><label>Numero</label><input data-f="number" value="${v('number')}"></div><div><label>Data</label><input type="date" data-f="date" value="${v('date')}"></div><div><label>Scadenza</label><input type="date" data-f="due_date" value="${v('due_date')}"></div></div>
     <label>Progetto collegato</label><select id="pfProject">${projectOpts(pf.project_id, '— nessuno —')}</select>
     <h2>Cliente</h2><label>Cliente in anagrafica (compila i dati)</label><select id="pfClient">${clientOpts(pf.client_id)}</select>
     <div class="row" style="align-items:end"><div style="flex:3"><label>Ragione sociale *</label><input data-f="c_nome" value="${v('c_nome')}"></div><button class="btn light sm" data-act="pfSaveClient" style="flex:0 0 auto;margin-bottom:2px">Salva cliente</button></div>
@@ -803,9 +804,10 @@ document.addEventListener('change', async e => {
     const file = el.files[0]; el.value = '';
     if (file) file.text().then(t => { try { const j = JSON.parse(t); pf.doc = { ...pf.doc, ...j, lines: j.lines?.length ? j.lines : [newLine()] }; delete pf.doc._totale; vPfEditorRefresh(); } catch { toast('File non valido', true); } });
   }
-  if (el.dataset.f === 'date' && pf && !pf.id) {
-    const y = (el.value || '').slice(0, 4), m = (pf.doc.number || '').match(/^(\S+) (\d+)\/(\d+)$/);
-    if (y && m && m[3] !== y.slice(2)) { const yy = y.slice(2); let max = 0; DB.proformas.forEach(f => { const k = String(f.number).match(/(\d+)\/(\d+)$/); if (k && k[2] === yy) max = Math.max(max, +k[1]); }); pf.doc.number = `${S.prefissoNumero} ${max + 1}/${yy}`; document.querySelector('[data-f="number"]').value = pf.doc.number; pfRender(); }
+  if ((el.dataset.f === 'date' || el.id === 'pfSerie') && pf && !pf.id) {
+    const serie = el.id === 'pfSerie' ? el.value : pfSerie(pf.doc.number), y = ((el.id === 'pfSerie' ? pf.doc.date : el.value) || '').slice(0, 4), yy = y ? y.slice(2) : undefined;
+    const cur = (pf.doc.number || '').match(/^(.+) (\d+)\/(\d+)$/);
+    if (el.id === 'pfSerie' || (cur && yy && cur[3] !== yy)) { pf.doc.number = nextNumber(serie, yy); document.querySelector('[data-f="number"]').value = pf.doc.number; pfRender(); }
   }
   if (el.id === 'pfProject' && pf) { pf.project_id = el.value ? Number(el.value) : ''; }
   if (el.dataset.pfstatus) {
