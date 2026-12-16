@@ -78,7 +78,7 @@ dialog .actions { display:flex; gap:8px; margin-top:16px; } dialog .actions .sp 
 .login .card { width:320px; padding:24px; } .login-logo { width:90px; display:block; margin-bottom:6px; }
 
 /* proforma */
-.pf { display:grid; grid-template-columns:400px 1fr; gap:16px; align-items:start; }
+.pf { display:grid; grid-template-columns:460px 1fr; gap:16px; align-items:start; }
 .pf-form { background:#fff; border-radius:8px; padding:14px 16px; max-height:calc(100vh - 100px); overflow-y:auto; position:sticky; top:70px; }
 .pf-form h2 { text-transform:uppercase; font-size:12px; letter-spacing:.05em; border-bottom:2px solid var(--green); padding-bottom:3px; margin-top:16px; }
 .pfline { background:var(--light); border-radius:6px; padding:8px; margin:8px 0; position:relative; } .pfline .del { position:absolute; top:2px; right:6px; border:0; background:none; color:#a00; cursor:pointer; font-size:18px; }
