@@ -482,7 +482,7 @@ function vProformas(id) {
 
 // ---------- Proforma: editor ----------
 const NATURE = [['N1', 'N1 - Escluse art.15'], ['N2.1', 'N2.1 - Non soggette art.7'], ['N2.2', 'N2.2 - Non soggette altri casi'], ['N3.5', "N3.5 - Non imp. dichiarazioni d'intento"], ['N4', 'N4 - Esenti'], ['N6.9', 'N6.9 - Reverse charge altri casi']];
-const PF_IDS = ['number', 'date', 'due_date', 'c_nome', 'c_piva', 'c_cf', 'c_ind', 'c_civ', 'c_cap', 'c_com', 'c_prov', 'c_naz', 'c_sdi', 'c_pec', 'c_email', 'p_mod', 'esig', 'note'];
+const PF_IDS = ['number', 'date', 'due_date', 'c_nome', 'c_piva', 'c_cf', 'c_ind', 'c_civ', 'c_cap', 'c_com', 'c_prov', 'c_naz', 'c_sdi', 'c_pec', 'c_email', 'p_mod', 'esig', 'note', 'lang'];
 let pf = null; // { id, client_id, project_id, doc }
 const newLine = () => ({ desc: '', qty: 1, price: 0, iva: 22, natura: 'N2.2' });
 const pfSerie = n => { const p = S.prefissoNumero; return String(n || '').startsWith(p + ' VE ') ? p + ' VE' : p; };
@@ -509,7 +509,7 @@ function vPfEditor(id) {
     <button class="btn primary" data-act="pfSave">Salva</button><button class="btn" data-act="pfPrint">Stampa / Salva PDF</button><button class="btn" data-act="pfXml">Scarica XML (Aruba)</button><button class="btn light" data-act="pfJson">Salva JSON</button><button class="btn light" data-act="pfLoadJson">Apri JSON</button><input type="file" id="pfFile" accept=".json" hidden>${pf.id ? '<button class="btn danger" data-act="pfDelete">Elimina</button>' : ''}</div>
   <div class="pf"><div class="pf-form">
     <div class="row"><div><label>Serie</label><select id="pfSerie">${[S.prefissoNumero, S.prefissoNumero + ' VE'].map(x => `<option${pfSerie(d.number) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div><div><label>Numero</label><input data-f="number" value="${v('number')}"></div></div>
-    <div class="row"><div><label>Data</label><input type="date" data-f="date" value="${v('date')}"></div><div><label>Scadenza</label><input type="date" data-f="due_date" value="${v('due_date')}"></div></div>
+    <div class="row"><div><label>Lingua documento</label><select data-f="lang">${arrOpts([['it', 'Italiano'], ['en', 'English']], d.lang || 'it')}</select></div><div><label>Data</label><input type="date" data-f="date" value="${v('date')}"></div><div><label>Scadenza</label><input type="date" data-f="due_date" value="${v('due_date')}"></div></div>
     <label>Progetto collegato</label><select id="pfProject">${projectOpts(pf.project_id, '— nessuno —')}</select>
     <h2>Cliente</h2><label>Cliente in anagrafica (compila i dati)</label><select id="pfClient">${clientOpts(pf.client_id)}</select>
     <div class="row" style="align-items:end"><div style="flex:3"><label>Ragione sociale *</label><input data-f="c_nome" value="${v('c_nome')}"></div><button class="btn light sm" data-act="pfSaveClient" style="flex:0 0 auto;margin-bottom:2px">Salva cliente</button></div>
@@ -544,26 +544,30 @@ function pfCalc(d) {
   const imponibile = r2(sum(riep, x => x.imp)), iva = r2(sum(riep, x => x.tax));
   return { rows, riep, imponibile, iva, totale: r2(imponibile + iva) };
 }
+const PF_L = {
+  it: { title: 'FATTURA PROFORMA', nr: 'nr.', del: 'del', supplier: 'FORNITORE', client: 'CLIENTE', vat: 'P.IVA', cf: 'C.F.', tel: 'Telefono', admin: 'Riferimento amministrazione', sdi: 'Codice destinatario', email: 'Email', items: 'Prodotti e servizi', n: 'NR', desc: 'DESCRIZIONE', qty: "QUANTITA'", price: 'PREZZO', amount: 'IMPORTO', vatShort: 'IVA', nature: 'NATURA IVA', payment: 'Metodo di pagamento', inst: 'NR RATA', mode: 'MODALITÀ', pay: 'PAGAMENTO', bank: 'BANCA', due: 'DATA SCADENZA', mods: { MP05: 'Bonifico', MP08: 'Carta', MP12: 'RIBA', MP19: 'SEPA DD' }, single: 'Pagamento in unica soluzione', regime: 'Regime fiscale', regimeU: 'REGIME FISCALE', ord: 'Ordinario', vatSum: 'Riepilogo IVA', natureS: 'NATURA', taxable: 'IMPONIBILE', tax: 'IMPOSTA', calc: 'Calcolo fattura', goods: 'Importo prodotti o servizi', totTaxable: 'Totale imponibile', totVat: 'Totale IVA', totDoc: 'Totale documento', net: 'Netto a pagare', notes: 'Note', foot: 'Fattura proforma priva di valore fiscale - non costituisce documento valido ai fini IVA. La fattura elettronica sarà emessa al momento del pagamento/prestazione.' },
+  en: { title: 'PROFORMA INVOICE', nr: 'no.', del: 'dated', supplier: 'SUPPLIER', client: 'CUSTOMER', vat: 'VAT no.', cf: 'Tax code', tel: 'Phone', admin: 'Administration contact', sdi: 'Recipient code', email: 'Email', items: 'Products and services', n: 'NO.', desc: 'DESCRIPTION', qty: 'QUANTITY', price: 'PRICE', amount: 'AMOUNT', vatShort: 'VAT', nature: 'VAT NATURE', payment: 'Payment method', inst: 'INST. NO.', mode: 'METHOD', pay: 'PAYMENT', bank: 'BANK', due: 'DUE DATE', mods: { MP05: 'Bank transfer', MP08: 'Card', MP12: 'Ri.Ba.', MP19: 'SEPA Direct Debit' }, single: 'Single payment', regime: 'Tax regime', regimeU: 'TAX REGIME', ord: 'Ordinary', vatSum: 'VAT summary', natureS: 'NATURE', taxable: 'TAXABLE AMOUNT', tax: 'VAT AMOUNT', calc: 'Invoice calculation', goods: 'Products or services amount', totTaxable: 'Total taxable amount', totVat: 'Total VAT', totDoc: 'Total amount', net: 'Net amount due', notes: 'Notes', foot: 'Proforma invoice with no fiscal value - not a valid document for VAT purposes. The electronic invoice will be issued upon payment/performance of the service.' }
+};
 function pfRender() {
-  const d = pf.doc, c = pfCalc(d), cli = (d.c_nome || '').trim();
+  const d = pf.doc, c = pfCalc(d), cli = (d.c_nome || '').trim(), L = PF_L[d.lang === 'en' ? 'en' : 'it'], loc = d.lang === 'en' ? 'en-GB' : 'it-IT', eur = n => num(n).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }) + ' €';
   $('pfPreview').innerHTML = `<div class="page">
-    <div class="doc-head"><div class="logo"><img src="${esc(S.logo)}" alt="Mindly"></div><div class="doc-title"><b>FATTURA PROFORMA</b><span>nr. ${esc(d.number)} del ${fdate(d.date)}</span></div></div>
-    <div class="parties"><div><h3>FORNITORE</h3><b>${esc(S.denominazione)}</b><br>P.IVA: IT${esc(S.piva)}<br>C.F.: ${esc(S.cf)}<br>${esc(S.indirizzo)}<br>${esc(S.cap)} - ${esc(S.comune)} (${esc(S.provincia)}) - ${esc(S.nazione)}<br>Telefono: ${esc(S.telefono)}<br>${esc(S.email)}<br>Riferimento amministrazione:<br>${esc(S.riferimentoAmministrazione)}</div>
-    <div class="cli"><h3>CLIENTE</h3>${cli ? `<b>${esc(cli)}</b><br>` : ''}${d.c_piva ? `P.IVA: ${esc(d.c_naz || 'IT')}${esc(d.c_piva)}<br>` : ''}${d.c_cf ? `C.F.: ${esc(d.c_cf)}<br>` : ''}
-      ${esc(d.c_ind)}${d.c_civ ? ', ' + esc(d.c_civ) : ''}<br>${esc(d.c_cap)} - ${esc(d.c_com)}${d.c_prov ? ` (${esc(d.c_prov.toUpperCase())})` : ''} - ${esc(d.c_naz)}${d.c_sdi ? `<br>Codice destinatario: ${esc(d.c_sdi)}` : ''}${d.c_pec ? `<br>PEC: ${esc(d.c_pec)}` : ''}${d.c_email ? `<br>Email: ${esc(d.c_email)}` : ''}</div></div>
-    <div class="sec">Prodotti e servizi</div>
-    <table class="t"><tr><th>NR</th><th>DESCRIZIONE</th><th class="r">QUANTITA'</th><th class="r">PREZZO</th><th class="r">IMPORTO</th><th>IVA</th><th>NATURA IVA</th></tr>
-    ${c.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.desc)}</td><td class="r">${r.q.toLocaleString('it-IT')}</td><td class="r">${eur(r.p)}</td><td class="r">${eur(r.tot)}</td><td>${r.iva} %</td><td>${r.iva === 0 ? esc(r.natura) : '-'}</td></tr>`).join('')}</table>
-    <div class="sec">Metodo di pagamento</div>
-    <table class="t"><tr><th>NR RATA</th><th>MODALITÀ</th><th>PAGAMENTO</th><th>BANCA</th><th>IBAN</th><th>BIC/SWIFT</th><th>DATA SCADENZA</th><th class="r">IMPORTO</th></tr>
-    <tr><td>1</td><td>${{ MP05: 'Bonifico', MP08: 'Carta', MP12: 'RIBA', MP19: 'SEPA DD' }[d.p_mod] || ''}</td><td>Pagamento in unica soluzione</td><td>${esc(S.banca)}</td><td>${esc(S.iban)}</td><td>${esc(S.bic)}</td><td>${fdate(d.due_date)}</td><td class="r">${eur(c.totale)}</td></tr></table>
-    <div class="sec">Regime fiscale</div><div style="font-size:9pt">REGIME FISCALE<br>RF01 - Ordinario</div>
-    <div class="totals"><div><div class="sec left" style="text-align:center">Riepilogo IVA</div><table class="t"><tr><th>IVA</th><th>NATURA</th><th class="r">IMPONIBILE</th><th class="r">IMPOSTA</th></tr>
+    <div class="doc-head"><div class="logo"><img src="${esc(S.logo)}" alt="Mindly"></div><div class="doc-title"><b>${L.title}</b><span>${L.nr} ${esc(d.number)} ${L.del} ${fdate(d.date)}</span></div></div>
+    <div class="parties"><div><h3>${L.supplier}</h3><b>${esc(S.denominazione)}</b><br>${L.vat}: IT${esc(S.piva)}<br>${L.cf}: ${esc(S.cf)}<br>${esc(S.indirizzo)}<br>${esc(S.cap)} - ${esc(S.comune)} (${esc(S.provincia)}) - ${esc(S.nazione)}<br>${L.tel}: ${esc(S.telefono)}<br>${esc(S.email)}<br>${L.admin}:<br>${esc(S.riferimentoAmministrazione)}</div>
+    <div class="cli"><h3>${L.client}</h3>${cli ? `<b>${esc(cli)}</b><br>` : ''}${d.c_piva ? `${L.vat}: ${esc(d.c_naz || 'IT')}${esc(d.c_piva)}<br>` : ''}${d.c_cf ? `${L.cf}: ${esc(d.c_cf)}<br>` : ''}
+      ${esc(d.c_ind)}${d.c_civ ? ', ' + esc(d.c_civ) : ''}<br>${esc(d.c_cap)} - ${esc(d.c_com)}${d.c_prov ? ` (${esc(d.c_prov.toUpperCase())})` : ''} - ${esc(d.c_naz)}${d.c_sdi ? `<br>${L.sdi}: ${esc(d.c_sdi)}` : ''}${d.c_pec ? `<br>PEC: ${esc(d.c_pec)}` : ''}${d.c_email ? `<br>${L.email}: ${esc(d.c_email)}` : ''}</div></div>
+    <div class="sec">${L.items}</div>
+    <table class="t"><tr><th>${L.n}</th><th>${L.desc}</th><th class="r">${L.qty}</th><th class="r">${L.price}</th><th class="r">${L.amount}</th><th>${L.vatShort}</th><th>${L.nature}</th></tr>
+    ${c.rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.desc)}</td><td class="r">${r.q.toLocaleString(loc)}</td><td class="r">${eur(r.p)}</td><td class="r">${eur(r.tot)}</td><td>${r.iva} %</td><td>${r.iva === 0 ? esc(r.natura) : '-'}</td></tr>`).join('')}</table>
+    <div class="sec">${L.payment}</div>
+    <table class="t"><tr><th>${L.inst}</th><th>${L.mode}</th><th>${L.pay}</th><th>${L.bank}</th><th>IBAN</th><th>BIC/SWIFT</th><th>${L.due}</th><th class="r">${L.amount}</th></tr>
+    <tr><td>1</td><td>${L.mods[d.p_mod] || ''}</td><td>${L.single}</td><td>${esc(S.banca)}</td><td>${esc(S.iban)}</td><td>${esc(S.bic)}</td><td>${fdate(d.due_date)}</td><td class="r">${eur(c.totale)}</td></tr></table>
+    <div class="sec">${L.regime}</div><div style="font-size:9pt">${L.regimeU}<br>RF01 - ${L.ord}</div>
+    <div class="totals"><div><div class="sec left" style="text-align:center">${L.vatSum}</div><table class="t"><tr><th>${L.vatShort}</th><th>${L.natureS}</th><th class="r">${L.taxable}</th><th class="r">${L.tax}</th></tr>
       ${c.riep.map(g => `<tr><td>${g.iva}%</td><td>${esc(g.natura)}</td><td class="r">${eur(g.imp)}</td><td class="r">${eur(g.tax)}</td></tr>`).join('')}</table></div>
-    <div><div class="sec left" style="text-align:center">Calcolo fattura</div><table class="calc" style="width:100%"><tr><td>Importo prodotti o servizi</td><td class="r">${eur(c.imponibile)}</td></tr><tr><td>Totale imponibile</td><td class="r">${eur(c.imponibile)}</td></tr><tr><td>Totale IVA</td><td class="r">${eur(c.iva)}</td></tr><tr><td><b>Totale documento</b></td><td class="r"><b>${eur(c.totale)}</b></td></tr></table>
-      <div class="net"><span>Netto a pagare</span><b>${eur(c.totale)}</b></div></div></div>
-    ${(d.note || '').trim() ? `<div class="notebox"><div class="sec left" style="margin-top:0">Note</div><div class="notes">${esc(d.note)}</div></div>` : ''}
-    <div class="foot">Fattura proforma priva di valore fiscale - non costituisce documento valido ai fini IVA. La fattura elettronica sarà emessa al momento del pagamento/prestazione.</div></div>`;
+    <div><div class="sec left" style="text-align:center">${L.calc}</div><table class="calc" style="width:100%"><tr><td>${L.goods}</td><td class="r">${eur(c.imponibile)}</td></tr><tr><td>${L.totTaxable}</td><td class="r">${eur(c.imponibile)}</td></tr><tr><td>${L.totVat}</td><td class="r">${eur(c.iva)}</td></tr><tr><td><b>${L.totDoc}</b></td><td class="r"><b>${eur(c.totale)}</b></td></tr></table>
+      <div class="net"><span>${L.net}</span><b>${eur(c.totale)}</b></div></div></div>
+    ${(d.note || '').trim() ? `<div class="notebox"><div class="sec left" style="margin-top:0">${L.notes}</div><div class="notes">${esc(d.note)}</div></div>` : ''}
+    <div class="foot">${L.foot}</div></div>`;
 }
 const xe = s => esc(s).replace(/&#39;/g, '&apos;');
 function pfXml(d, c) {
