@@ -485,7 +485,7 @@ const NATURE = [['N1', 'N1 - Escluse art.15'], ['N2.1', 'N2.1 - Non soggette art
 const PF_IDS = ['number', 'date', 'due_date', 'c_nome', 'c_piva', 'c_cf', 'c_ind', 'c_civ', 'c_cap', 'c_com', 'c_prov', 'c_naz', 'c_sdi', 'c_pec', 'c_email', 'p_mod', 'esig', 'note', 'lang', 'c_tipo', 'c_cig', 'c_cup', 'c_ord'];
 let pf = null; // { id, client_id, project_id, doc }
 const newLine = () => ({ desc: '', qty: 1, price: 0, disc: 0, iva: 22, natura: 'N2.2' });
-const pfSerie = n => { const p = S.prefissoNumero; return String(n || '').startsWith(p + ' VE ') ? p + ' VE' : p; };
+const pfSerie = n => { const p = S.prefissoNumero, t = String(n || ''); return t.startsWith(p + ' VE ') ? p + ' VE' : t.startsWith(p + ' PA ') ? p + ' PA' : p; };
 function nextNumber(serie = S.prefissoNumero, yy = String(new Date().getFullYear()).slice(2)) {
   let max = 0;
   DB.proformas.forEach(f => { const m = String(f.number).match(/^(.+) (\d+)\/(\d+)$/); if (m && m[1] === serie && m[3] === yy) max = Math.max(max, parseInt(m[2], 10)); });
@@ -508,7 +508,7 @@ function vPfEditor(id) {
   $('view').innerHTML = `<div class="bar"><h1>${pf.id ? 'Proforma ' + esc(d.number) : 'Nuova proforma'}</h1><a href="#/proforma">← Elenco</a>
     <button class="btn primary" data-act="pfSave">Salva</button><button class="btn" data-act="pfPrint">Stampa / Salva PDF</button><button class="btn" data-act="pfXml">Scarica XML (Aruba)</button><button class="btn light" data-act="pfJson">Salva JSON</button><button class="btn light" data-act="pfLoadJson">Apri JSON</button><input type="file" id="pfFile" accept=".json" hidden>${pf.id ? '<button class="btn danger" data-act="pfDelete">Elimina</button>' : ''}</div>
   <div class="pf"><div class="pf-form">
-    <div class="row"><div><label>Serie</label><select id="pfSerie">${[S.prefissoNumero, S.prefissoNumero + ' VE'].map(x => `<option${pfSerie(d.number) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div><div><label>Numero</label><input data-f="number" value="${v('number')}"></div></div>
+    <div class="row"><div><label>Serie</label><select id="pfSerie">${[S.prefissoNumero, S.prefissoNumero + ' VE', S.prefissoNumero + ' PA'].map(x => `<option${pfSerie(d.number) === x ? ' selected' : ''}>${x}</option>`).join('')}</select></div><div><label>Numero</label><input data-f="number" value="${v('number')}"></div></div>
     <div class="row"><div><label>Lingua documento</label><select data-f="lang">${arrOpts([['it', 'Italiano'], ['en', 'English']], d.lang || 'it')}</select></div><div><label>Data</label><input type="date" data-f="date" value="${v('date')}"></div><div><label>Scadenza</label><input type="date" data-f="due_date" value="${v('due_date')}"></div></div>
     <label>Progetto collegato</label><select id="pfProject">${projectOpts(pf.project_id, '— nessuno —')}</select>
     <h2>Cliente</h2><label>Cliente in anagrafica (compila i dati)</label><select id="pfClient">${clientOpts(pf.client_id)}</select>
@@ -803,7 +803,8 @@ document.addEventListener('click', async e => {
 document.addEventListener('input', e => {
   if (!pf || !$('pfPreview')) return;
   const el = e.target;
-  if (el.dataset.f) { pf.doc[el.dataset.f] = el.value; if (el.dataset.f === 'c_tipo') { $('pfPaBox').style.display = el.value === 'pa' ? 'block' : 'none'; if (el.value === 'pa') { pf.doc.esig = 'S'; const e = document.querySelector('[data-f="esig"]'); if (e) e.value = 'S'; } } pfRender(); }
+  if (el.dataset.f) { pf.doc[el.dataset.f] = el.value; if (el.dataset.f === 'c_tipo') { $('pfPaBox').style.display = el.value === 'pa' ? 'block' : 'none'; if (el.value === 'pa') { pf.doc.esig = 'S'; const e = document.querySelector('[data-f="esig"]'); if (e) e.value = 'S'; }
+      if (!pf.id) { const cur = pfSerie(pf.doc.number), want = el.value === 'pa' ? S.prefissoNumero + ' PA' : (cur.endsWith(' PA') ? S.prefissoNumero : cur); if (want !== cur) { pf.doc.number = nextNumber(want, (pf.doc.date || '').slice(2, 4) || undefined); document.querySelector('[data-f="number"]').value = pf.doc.number; $('pfSerie').value = want; } } } pfRender(); }
   if (el.dataset.lk) { const l = pf.doc.lines[+el.dataset.li]; l[el.dataset.lk] = el.dataset.lk === 'iva' ? +el.value : el.value; if (el.dataset.lk === 'iva') pfLines(); pfRender(); }
 });
 document.addEventListener('change', async e => {
