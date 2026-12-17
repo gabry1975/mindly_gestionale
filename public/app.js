@@ -530,7 +530,7 @@ function vPfEditor(id) {
     <div><label>Esigibilità IVA</label><select data-f="esig">${arrOpts([['I', 'Immediata'], ['D', 'Differita'], ['S', 'Split payment']], d.esig)}</select></div></div>
     <h2>Dati aggiuntivi</h2><div class="mut" style="font-size:11.5px">Documenti correlati (ordine, contratto, convenzione…)</div><div id="pfDocs"></div><button class="btn light sm" data-act="pfAddDoc">+ Aggiungi documento</button>
     <label>Centro di costo</label><input data-f="cdc_cod" maxlength="60" value="${v('cdc_cod')}">
-    <label>Descrizione</label><input data-f="cdc" maxlength="60" value="${v('cdc')}">
+    <label>Descrizione</label><textarea data-f="cdc">${v('cdc')}</textarea>
     <label>Note</label><textarea data-f="note">${v('note')}</textarea>
   </div><div class="pf-prev" id="pfPreview"></div></div>`;
   pfLines(); pfDocs(); pfRender();
@@ -579,7 +579,7 @@ function pfRender() {
     <table class="t"><tr><th>${L.inst}</th><th>${L.mode}</th><th>${L.pay}</th><th>${L.bank}</th><th>IBAN</th><th>BIC/SWIFT</th><th>${L.due}</th><th class="r">${L.amount}</th></tr>
     <tr><td>1</td><td>${L.mods[d.p_mod] || ''}</td><td>${L.single}</td><td>${esc(S.banca)}</td><td>${esc(S.iban)}</td><td>${esc(S.bic)}</td><td>${fdate(d.due_date)}</td><td class="r">${eur(c.totale)}</td></tr></table>
     <div class="sec">${L.regime}</div><div style="font-size:9pt">${L.regimeU}<br>RF01 - ${L.ord}</div>
-    ${docs.length || cdcOn ? `<div class="sec">${L.addl}</div>` : ''}${cdcOn ? `<table class="t"><tr><th>${L.cdcc}</th><th>${L.cdcd}</th></tr><tr><td>${esc(d.cdc_cod)}</td><td>${esc(d.cdc)}</td></tr></table>` : ''}
+    ${docs.length || cdcOn ? `<div class="sec">${L.addl}</div>` : ''}${cdcOn ? `<table class="t"><tr><th>${L.cdcc}</th><th>${L.cdcd}</th></tr><tr><td>${esc(d.cdc_cod)}</td><td><div class="notes">${esc(d.cdc)}</div></td></tr></table>` : ''}
     ${docs.length ? `<div class="sec left" style="font-size:9pt">${L.rel}</div><table class="t"><tr><th>${L.dtype}</th><th>${L.dnum}</th><th>${L.ddate}</th><th>${L.dvoce}</th><th>${L.dcomm}</th><th>CIG</th><th>CUP</th><th>${L.drows}</th></tr>${docs.map(x => `<tr><td>${esc(L.dt[x.tipo] || '')}</td><td>${esc(x.numero)}</td><td>${fdate(x.data)}</td><td>${esc(x.voce)}</td><td>${esc(x.comm)}</td><td>${esc(x.cig)}</td><td>${esc(x.cup)}</td><td>${esc(x.righe)}</td></tr>`).join('')}</table>` : ''}
     <div class="totals"><div><div class="sec left" style="text-align:center">${L.vatSum}</div><table class="t"><tr><th>${L.vatShort}</th><th>${L.natureS}</th><th class="r">${L.taxable}</th><th class="r">${L.tax}</th></tr>
       ${c.riep.map(g => `<tr><td>${g.iva}%</td><td>${esc(g.natura)}</td><td class="r">${eur(g.imp)}</td><td class="r">${eur(g.tax)}</td></tr>`).join('')}</table></div>
@@ -600,7 +600,7 @@ function pfXml(d, c) {
   const pa = d.c_tipo === 'pa', fmt = pa ? 'FPA12' : 'FPR12', cod = (d.c_sdi || '').trim().toUpperCase() || '0000000', naz = (d.c_naz || 'IT').toUpperCase();
   const prog = ((d.number.match(/\d+/) || ['1'])[0]).padStart(5, '0'), f = n => n.toFixed(2);
   const sede = (ind, cap, com, prov, n, civ) => `<Sede><Indirizzo>${xe(ind)}</Indirizzo>${civ ? `<NumeroCivico>${xe(civ)}</NumeroCivico>` : ''}<CAP>${xe(cap)}</CAP><Comune>${xe(com)}</Comune>${prov ? `<Provincia>${xe(prov.toUpperCase())}</Provincia>` : ''}<Nazione>${n}</Nazione></Sede>`;
-  const causale = (d.note || '').replace(/\s+/g, ' ').trim().match(/.{1,200}/g) || [];
+  const causale = ((d.note || '') + ((d.cdc || '').trim() ? ' ' + (d.cdc_cod ? d.cdc_cod.trim() + ': ' : '') + d.cdc.trim() : '')).replace(/\s+/g, ' ').trim().match(/.{1,200}/g) || [];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <p:FatturaElettronica versione="${fmt}" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:p="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 http://www.fatturapa.gov.it/export/fatturazione/sdi/fatturapa/v1.2/Schema_del_file_xml_FatturaPA_versione_1.2.xsd">
 <FatturaElettronicaHeader>
@@ -611,7 +611,7 @@ function pfXml(d, c) {
 <FatturaElettronicaBody>
 <DatiGenerali><DatiGeneraliDocumento><TipoDocumento>TD01</TipoDocumento><Divisa>EUR</Divisa><Data>${d.date}</Data><Numero>${xe(d.number)}</Numero><ImportoTotaleDocumento>${f(c.totale)}</ImportoTotaleDocumento>${causale.map(t => `<Causale>${xe(t)}</Causale>`).join('')}</DatiGeneraliDocumento>${docsXml(d, c)}</DatiGenerali>
 <DatiBeniServizi>
-${c.rows.map((r, i) => `<DettaglioLinee><NumeroLinea>${i + 1}</NumeroLinea><Descrizione>${xe(r.desc)}</Descrizione><Quantita>${r.q.toFixed(2)}</Quantita><PrezzoUnitario>${r.p.toFixed(2)}</PrezzoUnitario>${r.d > 0 ? `<ScontoMaggiorazione><Tipo>SC</Tipo><Percentuale>${r.d.toFixed(2)}</Percentuale></ScontoMaggiorazione>` : ''}<PrezzoTotale>${f(r.tot)}</PrezzoTotale><AliquotaIVA>${f(r.iva)}</AliquotaIVA>${r.iva === 0 ? `<Natura>${r.natura}</Natura>` : ''}${(d.cdc_cod || '').trim() ? `<AltriDatiGestionali><TipoDato>CDC</TipoDato><RiferimentoTesto>${xe(d.cdc_cod.trim().slice(0, 60))}</RiferimentoTesto></AltriDatiGestionali>` : ''}${(d.cdc || '').trim() ? `<AltriDatiGestionali><TipoDato>CDC_DESC</TipoDato><RiferimentoTesto>${xe(d.cdc.trim().slice(0, 60))}</RiferimentoTesto></AltriDatiGestionali>` : ''}</DettaglioLinee>`).join('\n')}
+${c.rows.map((r, i) => `<DettaglioLinee><NumeroLinea>${i + 1}</NumeroLinea><Descrizione>${xe(r.desc)}</Descrizione><Quantita>${r.q.toFixed(2)}</Quantita><PrezzoUnitario>${r.p.toFixed(2)}</PrezzoUnitario>${r.d > 0 ? `<ScontoMaggiorazione><Tipo>SC</Tipo><Percentuale>${r.d.toFixed(2)}</Percentuale></ScontoMaggiorazione>` : ''}<PrezzoTotale>${f(r.tot)}</PrezzoTotale><AliquotaIVA>${f(r.iva)}</AliquotaIVA>${r.iva === 0 ? `<Natura>${r.natura}</Natura>` : ''}${(d.cdc_cod || '').trim() ? `<AltriDatiGestionali><TipoDato>CDC</TipoDato><RiferimentoTesto>${xe(d.cdc_cod.trim().slice(0, 60))}</RiferimentoTesto></AltriDatiGestionali>` : ''}</DettaglioLinee>`).join('\n')}
 ${c.riep.map(g => `<DatiRiepilogo><AliquotaIVA>${f(g.iva)}</AliquotaIVA>${g.iva === 0 ? `<Natura>${g.natura}</Natura>` : ''}<ImponibileImporto>${f(g.imp)}</ImponibileImporto><Imposta>${f(g.tax)}</Imposta><EsigibilitaIVA>${d.esig}</EsigibilitaIVA>${g.iva === 0 ? '<RiferimentoNormativo>Operazione non imponibile/esente</RiferimentoNormativo>' : ''}</DatiRiepilogo>`).join('\n')}
 </DatiBeniServizi>
 <DatiPagamento><CondizioniPagamento>TP02</CondizioniPagamento><DettaglioPagamento><ModalitaPagamento>${d.p_mod}</ModalitaPagamento>${d.due_date ? `<DataScadenzaPagamento>${d.due_date}</DataScadenzaPagamento>` : ''}<ImportoPagamento>${f(c.totale)}</ImportoPagamento><IstitutoFinanziario>${xe(S.banca)}</IstitutoFinanziario><IBAN>${S.iban}</IBAN><BIC>${S.bic}</BIC></DettaglioPagamento></DatiPagamento>
