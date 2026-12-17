@@ -588,7 +588,8 @@ function pfRender() {
     ${(d.note || '').trim() ? `<div class="notebox"><div class="sec left" style="margin-top:0">${L.notes}</div><div class="notes">${esc(d.note)}</div></div>` : ''}
     <div class="foot">${L.foot}</div></div>`;
 }
-const xe = s => esc(s).replace(/&#39;/g, '&apos;');
+const latin = t => String(t ?? '').replace(/[\u2013\u2014\u2212]/g, '-').replace(/[\u2018\u2019\u201B]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\u2026/g, '...').replace(/\u20AC/g, 'EUR').replace(/[\u2022\u00B7]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
+const xe = s => esc(latin(s)).replace(/&#39;/g, '&apos;');
 function docsXml(d, c) {
   const n = c.rows.length;
   return Object.keys(DOC_TAG).map(t => (d.docs || []).filter(x => x.tipo === t && (x.numero || '').trim()).map(x => {
@@ -600,7 +601,7 @@ function pfXml(d, c) {
   const pa = d.c_tipo === 'pa', fmt = pa ? 'FPA12' : 'FPR12', cod = (d.c_sdi || '').trim().toUpperCase() || '0000000', naz = (d.c_naz || 'IT').toUpperCase();
   const prog = ((d.number.match(/\d+/) || ['1'])[0]).padStart(5, '0'), f = n => n.toFixed(2);
   const sede = (ind, cap, com, prov, n, civ) => `<Sede><Indirizzo>${xe(ind)}</Indirizzo>${civ ? `<NumeroCivico>${xe(civ)}</NumeroCivico>` : ''}<CAP>${xe(cap)}</CAP><Comune>${xe(com)}</Comune>${prov ? `<Provincia>${xe(prov.toUpperCase())}</Provincia>` : ''}<Nazione>${n}</Nazione></Sede>`;
-  const causale = ((d.note || '') + ((d.cdc || '').trim() ? ' ' + (d.cdc_cod ? d.cdc_cod.trim() + ': ' : '') + d.cdc.trim() : '')).replace(/\s+/g, ' ').trim().match(/.{1,200}/g) || [];
+  const causale = latin((d.note || '') + ((d.cdc || '').trim() ? ' ' + (d.cdc_cod ? d.cdc_cod.trim() + ': ' : '') + d.cdc.trim() : '')).replace(/\s+/g, ' ').trim().match(/.{1,200}/g) || [];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <p:FatturaElettronica versione="${fmt}" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:p="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2 http://www.fatturapa.gov.it/export/fatturazione/sdi/fatturapa/v1.2/Schema_del_file_xml_FatturaPA_versione_1.2.xsd">
 <FatturaElettronicaHeader>
@@ -796,6 +797,7 @@ const actions = {
     if (!(d.c_piva || '').trim() && !(d.c_cf || '').trim()) return alert('Servono P.IVA o codice fiscale del cliente.');
     if (d.c_tipo === 'pa' && (d.c_sdi || '').trim().length !== 6) return alert('Per la Pubblica Amministrazione serve il codice univoco ufficio IPA di 6 caratteri nel campo Cod. destinatario.');
     if (d.c_tipo !== 'pa' && !(d.c_sdi || '').trim() && !(d.c_pec || '').trim() && !confirm('Nessun codice destinatario né PEC: verrà usato 0000000. Continuare?')) return;
+    if ((d.c_prov || '').trim() && !/^[A-Za-z]{2}$/.test(d.c_prov.trim())) return alert(`La Provincia del cliente deve essere la sigla di 2 lettere (es. MI per Milano), non "${d.c_prov}".`);
     const c = pfCalc(d); if (!c.rows.length) return alert('Aggiungi almeno una riga.');
     download(`IT${S.cf}_${((d.number.match(/\d+/) || ['1'])[0]).padStart(5, '0')}.xml`, pfXml(d, c), 'application/xml');
   },
